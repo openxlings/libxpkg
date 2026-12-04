@@ -7,6 +7,93 @@ end
 
 _XVM_OPS = _XVM_OPS or {}
 
+-- Where each shell looks for a command's completion, under the SubOS root.
+local _COMPLETION_DST = {
+    bash = function(name) return "usr/share/bash-completion/completions/" .. name end,
+    zsh  = function(name) return "usr/share/zsh/site-functions/_" .. name end,
+    fish = function(name) return "usr/share/fish/vendor_completions.d/" .. name .. ".fish" end,
+    pwsh = function(name) return "usr/share/powershell/completions/" .. name .. ".ps1" end,
+}
+
+-- The operations a completion declaration adds, all checked before any is
+-- kept: a refused declaration leaves nothing of the add behind.
+-- The completion protocols the host writes an adapter for (spec §7): the
+-- program answers its own completions, and the adapter -- a few lines that
+-- only ask it -- depends on nothing but the program's name and entry.
+local _COMPLETION_PROTOCOLS = { cmdline = "__complete" }
+
+local function _completion_ops(name, entry, completion)
+    if type(completion) ~= "table" then
+        error(string.format("xvm.add(%q): completion is a table of shell = file, or { protocol = ... }", name), 3)
+    end
+    -- `{ protocol = "cmdline" [, entry = "__complete"] }`: the host writes the
+    -- four adapters into the payload (`.xpkg/completion/<shell>/<name>`) and
+    -- they are placed as any declared file is.
+    if completion.protocol ~= nil then
+        local default_entry = _COMPLETION_PROTOCOLS[completion.protocol]
+        if not default_entry then
+            error(string.format("xvm.add(%q): completion protocol %q is not one the host writes adapters for (cmdline)",
+                name, tostring(completion.protocol)), 3)
+        end
+        for key in pairs(completion) do
+            if key ~= "protocol" and key ~= "entry" then
+                error(string.format("xvm.add(%q): completion { protocol } takes only `entry` besides it, not %q",
+                    name, tostring(key)), 3)
+            end
+        end
+        local answer = completion.entry or default_entry
+        if type(answer) ~= "string" or not answer:match("^[%w_%-]+$") then
+            error(string.format("xvm.add(%q): completion.entry is the word the program answers on (%s)",
+                name, default_entry), 3)
+        end
+        local ops = {}
+        for _, shell in ipairs({ "bash", "fish", "pwsh", "zsh" }) do
+            table.insert(ops, {
+                op = "add",
+                name = name .. ".completion." .. shell,
+                version = entry.version,
+                bindir = (_RUNTIME and _RUNTIME.install_dir) or "",
+                alias = "", filename = "",
+                type = "files",
+                binding = entry.binding ~= "" and entry.binding or (name .. "@" .. entry.version),
+                src = ".xpkg/completion/" .. shell .. "/" .. name,
+                dst = _COMPLETION_DST[shell](name),
+                protocol = completion.protocol,
+                entry = answer,
+                program = name,
+            })
+        end
+        return ops
+    end
+    local shells, ops = {}, {}
+    for shell in pairs(completion) do table.insert(shells, shell) end
+    table.sort(shells)
+    for _, shell in ipairs(shells) do
+        local src = completion[shell]
+        if not _COMPLETION_DST[shell] then
+            error(string.format("xvm.add(%q): completion for an unknown shell %q (bash, zsh, fish, pwsh)",
+                name, tostring(shell)), 3)
+        end
+        if type(src) ~= "string" or src == "" or src:match("^[/\\]") or src:match("^%a:")
+            or src:match("%.%.") then
+            error(string.format("xvm.add(%q): completion.%s is a file of the payload, relative to its root",
+                name, shell), 3)
+        end
+        table.insert(ops, {
+            op = "add",
+            name = name .. ".completion." .. shell,
+            version = entry.version,
+            bindir = (_RUNTIME and _RUNTIME.install_dir) or "",
+            alias = "", filename = "",
+            type = "files",
+            binding = entry.binding ~= "" and entry.binding or (name .. "@" .. entry.version),
+            src = src,
+            dst = _COMPLETION_DST[shell](name),
+        })
+    end
+    return ops
+end
+
 --- Register one entry with the version manager.
 -- @param name  target name
 -- @param opt   table with:
@@ -22,6 +109,19 @@ _XVM_OPS = _XVM_OPS or {}
 --             one in it breaks, and every reader of `alias` then shows a
 --             command line where a name belongs.
 --   envs      environment variables
+--   completion  { protocol = "cmdline" [, entry = "__complete"] }: the
+--             program answers its own completions by the cmdline protocol;
+--             the host writes the four adapters (they only ask the program,
+--             so they follow `use` by themselves) and places them as below.
+--             Or { bash = src, zsh = src, fish = src, pwsh = src }: the
+--             program's shell completion, files of the payload (relative to
+--             its root). Each becomes a `files` entry bound to this release
+--             (its `binding`, else name@version), placed where that shell
+--             looks in the SubOS: usr/share/bash-completion/completions/<name>,
+--             usr/share/zsh/site-functions/_<name>,
+--             usr/share/fish/vendor_completions.d/<name>.fish,
+--             usr/share/powershell/completions/<name>.ps1. It follows `use`,
+--             goes with the release and is loaded by xlings' profile.
 --
 -- For type = "files", the entry describes an asset placed into the subos
 -- instead of an artifact to dispatch:
@@ -49,8 +149,11 @@ function M.add(name, opt)
     }
     local log = _get_log()
     if log then log.debug("xvm add %s version=%s", name, entry.version) end
+    local completion = opt.completion ~= nil and _completion_ops(name, entry, opt.completion) or {}
     table.insert(_XVM_OPS, entry)
+    for _, op in ipairs(completion) do table.insert(_XVM_OPS, op) end
 end
+
 
 --- Declare an asset this package places into the subos.
 --

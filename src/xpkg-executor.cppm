@@ -212,6 +212,13 @@ struct XvmOp {
     std::string src;
     std::string dst;
 
+    // A `files` op whose source the HOST writes before placing it (spec §7,
+    // `completion = { protocol = "cmdline" }`): the adapter of `protocol` for
+    // the program `program`, answering on `entry`. Empty for every other op.
+    std::string protocol;
+    std::string entry;
+    std::string program;
+
     // Arguments injected ahead of the user's own when a program shim
     // dispatches. Separate from `alias` on purpose: the only way to inject
     // anything today is to append it to the alias string, which consumers
@@ -1590,6 +1597,9 @@ public:
                 op.mode       = read_field("mode");
                 op.src        = read_field("src");
                 op.dst        = read_field("dst");
+                op.protocol   = read_field("protocol");
+                op.entry      = read_field("entry");
+                op.program    = read_field("program");
 
                 // Read args array (ordered; empty when absent)
                 lua::getfield(L_, -1, "args");

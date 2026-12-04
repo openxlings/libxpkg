@@ -2824,6 +2824,59 @@ TEST(ExecutorTest, XvmAdd_CompletionForAnUnknownShellOrAnAbsoluteFileFails) {
     fs::remove_all(dir);
 }
 
+// A program that answers its own completions by the cmdline protocol (spec §7):
+// the host writes the adapters into the payload and places them as files; the
+// ops say which protocol, which entry and which program.
+TEST(ExecutorTest, XvmAdd_ACompletionProtocolBecomesFilesTheHostWrites) {
+    auto dir = fs::temp_directory_path() / "libxpkg_completion_protocol";
+    fs::remove_all(dir);
+    auto ops = ops_from_config(dir,
+        "    xvm.add(\"mcpp\", { bindir = \"bin\", completion = { protocol = \"cmdline\" } })\n"
+        "    xvm.add(\"gitany\", { completion = { protocol = \"cmdline\", entry = \"__answer\" } })");
+    ASSERT_EQ(ops.size(), 10u);
+    const std::vector<std::pair<std::string, std::string>> want = {
+        {"bash", "usr/share/bash-completion/completions/mcpp"},
+        {"fish", "usr/share/fish/vendor_completions.d/mcpp.fish"},
+        {"pwsh", "usr/share/powershell/completions/mcpp.ps1"},
+        {"zsh", "usr/share/zsh/site-functions/_mcpp"},
+    };
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const auto& op = ops[1 + i];
+        EXPECT_EQ(op.type, "files");
+        EXPECT_EQ(op.src, ".xpkg/completion/" + want[i].first + "/mcpp");
+        EXPECT_EQ(op.dst, want[i].second);
+        EXPECT_EQ(op.protocol, "cmdline");
+        EXPECT_EQ(op.entry, "__complete");
+        EXPECT_EQ(op.program, "mcpp");
+        EXPECT_EQ(op.binding, "mcpp@" + ops[0].version);
+    }
+    EXPECT_EQ(ops[6].entry, "__answer");
+    EXPECT_TRUE(ops[0].protocol.empty()) << "the program's own entry carries no protocol";
+    fs::remove_all(dir);
+}
+
+TEST(ExecutorTest, XvmAdd_AnUnknownProtocolOrAMixedDeclarationFails) {
+    auto dir = fs::temp_directory_path() / "libxpkg_completion_protocol_bad";
+    for (const char* body : {
+             "    xvm.add(\"t\", { completion = { protocol = \"cobra\" } })",
+             "    xvm.add(\"t\", { completion = { protocol = \"cmdline\", bash = \"t.bash\" } })",
+             "    xvm.add(\"t\", { completion = { protocol = \"cmdline\", entry = \"a b\" } })",
+         }) {
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        auto pkg = dir / "bad.lua";
+        std::ofstream(pkg) << "package = { spec = \"1\", name = \"bad\", xpm = { linux = { [\"1.0.0\"] = {} } } }\n"
+                              "import(\"xim.libxpkg.xvm\")\nfunction config()\n" << body << "\n    return true\nend\n";
+        auto exec = create_executor(pkg.string());
+        ASSERT_TRUE(exec.has_value());
+        auto ctx = make_context(dir, "linux");
+        auto hook = exec->run_hook(HookType::Config, ctx);
+        EXPECT_FALSE(hook.success) << body;
+        EXPECT_NE(hook.error.find("completion"), std::string::npos) << hook.error;
+    }
+    fs::remove_all(dir);
+}
+
 TEST(ExecutorTest, XvmAdd_OmittingTheNewFieldsLeavesThemEmpty) {
     auto dir = fs::temp_directory_path() / "libxpkg_no_new_fields";
     fs::remove_all(dir);

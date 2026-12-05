@@ -26,6 +26,11 @@ using BuildOutput = std::function<void(std::string_view)>;
 struct LoaderContext {
     std::string platform;
     std::string arch;
+    // The index whose libs a recipe in no index with libs of its own imports
+    // at its top level (a recipe given by path, a host's local overlay): the
+    // host's answer, as the executor's ReadTarget::pkgindex_dir. A recipe's
+    // own index comes first.
+    std::string pkgindex_dir;
 };
 
 struct MetadataInvocation {
@@ -1137,7 +1142,8 @@ std::expected<fs::path, std::string> template_for(const fs::path& recipe) {
 // -- path, json and base64 are the real ones -- and index libs read as they are
 // imported. What fails there is a load error of the recipe: the same answer
 // search, an index build and an install get.
-std::optional<std::string> check_spec3_top_level(const fs::path& pkg_path, const fs::path& recipe_template) {
+std::optional<std::string> check_spec3_top_level(const fs::path& pkg_path, const fs::path& recipe_template,
+                                                  const fs::path& host_index) {
     lua::State* L = lua::L_newstate();
     if (!L) return "failed to create lua state";
     lua::L_openlibs(L);
@@ -1185,12 +1191,18 @@ std::optional<std::string> check_spec3_top_level(const fs::path& pkg_path, const
     if (!problem) run(detail::spec3_lua, "the spec 3 environment", 0);
     if (!problem) {
         // Index libs are read from the recipe's index (pkgs/<letter>/<file>),
-        // three levels up the absolute path (a relative one has no parent there).
+        // three levels up the absolute path (a relative one has no parent there);
+        // a recipe in no index with libs reads the host's (host_index), as the
+        // executor's top level does.
         std::error_code ec;
         const auto absolute = fs::absolute(pkg_path, ec).lexically_normal();
-        const auto index = (ec ? pkg_path : absolute).parent_path().parent_path().parent_path();
+        auto index = (ec ? pkg_path : absolute).parent_path().parent_path().parent_path();
         ec.clear();
-        if (fs::is_directory(index / "libs", ec)) {
+        if (!fs::is_directory(index / "libs", ec)) {
+            index = host_index;
+            ec.clear();
+        }
+        if (!index.empty() && fs::is_directory(index / "libs", ec)) {
             lua::pushstring(L, index.string().c_str());
             lua::setglobal(L, "_PKGINDEX_DIR");
         }
@@ -1363,7 +1375,7 @@ load_package(const fs::path& pkg_path, const LoaderContext& context) {
         }
     }
     if (const auto spec = spec_number(p.spec); spec && *spec == 3) {
-        if (auto problem = loader_detail::check_spec3_top_level(pkg_path, *recipe_template))
+        if (auto problem = loader_detail::check_spec3_top_level(pkg_path, *recipe_template, context.pkgindex_dir))
             return std::unexpected("lua error: " + *problem);
     }
     return p;
@@ -1408,6 +1420,15 @@ std::expected<PackageIndex, std::string>
 build_index(const fs::path& repo_dir, const std::string& defaultNamespace,
             const BuildOutput& buildOutput) {
     return loader_detail::build_index_impl(repo_dir, defaultNamespace, buildOutput, {}, nullptr);
+}
+
+// The same builder, each recipe read with the host's context: the platform
+// and architecture its top level is told, and the index whose libs a recipe
+// in an index without libs imports (a host's local overlay).
+std::expected<PackageIndex, std::string>
+build_index(const fs::path& repo_dir, const std::string& defaultNamespace,
+            const LoaderContext& context, const BuildOutput& buildOutput) {
+    return loader_detail::build_index_impl(repo_dir, defaultNamespace, buildOutput, context, nullptr);
 }
 
 // Both executable paths (metadata and pkgindex-build.lua) cross the supplied

@@ -79,7 +79,7 @@ build_index_impl(const fs::path& repo_dir, const std::string& defaultNamespace,
 
     for (auto& packagePath : packagePaths) {
         auto result = boundaries ? load_package(packagePath, context, boundaries->metadata)
-                                 : load_package(packagePath);
+                                 : load_package(packagePath, context);
         if (!result) {
             if (boundaries) return std::unexpected(packagePath.string() + ": " + result.error());
             continue;  // legacy callers skip malformed packages

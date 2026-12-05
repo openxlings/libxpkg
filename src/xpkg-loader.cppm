@@ -1422,6 +1422,15 @@ build_index(const fs::path& repo_dir, const std::string& defaultNamespace,
     return loader_detail::build_index_impl(repo_dir, defaultNamespace, buildOutput, {}, nullptr);
 }
 
+// The same builder, each recipe read with the host's context: the platform
+// and architecture its top level is told, and the index whose libs a recipe
+// in an index without libs imports (a host's local overlay).
+std::expected<PackageIndex, std::string>
+build_index(const fs::path& repo_dir, const std::string& defaultNamespace,
+            const LoaderContext& context, const BuildOutput& buildOutput) {
+    return loader_detail::build_index_impl(repo_dir, defaultNamespace, buildOutput, context, nullptr);
+}
+
 // Both executable paths (metadata and pkgindex-build.lua) cross the supplied
 // boundaries. Unlike the legacy builder, a boundary failure fails the build.
 std::expected<PackageIndex, std::string>

@@ -150,6 +150,30 @@ function install() return true end
     EXPECT_NE(first.error().find("own lib read"), std::string::npos) << first.error();
 }
 
+// An index without libs of its own (a host's local overlay) built in process
+// reads each recipe with the context it is given: a recipe that imports a lib
+// of the host's index at its top level is in the index. The builder without a
+// context still skips what it cannot read.
+TEST(Spec3EnvTest, AnIndexWithoutLibsIsBuiltWithTheHostsIndexLibs) {
+    Index host;
+    host.lib("probelib", "local M = {}\nfunction M.word() return 'host' end\nreturn M\n");
+    const auto overlay = host.root / "overlay";
+    fs::create_directories(overlay / "pkgs" / "l");
+    std::ofstream(overlay / "pkgs" / "l" / "loose.lua", std::ios::binary)
+        << R"LUA(package = { spec = "3", name = "loose", xpm = { linux = { ["1.0.0"] = {} } } }
+import("xim.pkgindex.probelib")
+local word = probelib.word()
+function install() return true end
+)LUA";
+    auto built = build_index(overlay, "local", LoaderContext{"linux", "x86_64", host.root.string()}, BuildOutput{});
+    ASSERT_TRUE(built.has_value()) << built.error();
+    EXPECT_EQ(built->entries.count("local:loose"), 1u);
+
+    auto blind = build_index(overlay, "local");
+    ASSERT_TRUE(blind.has_value()) << blind.error();
+    EXPECT_EQ(blind->entries.count("local:loose"), 0u);
+}
+
 TEST(Spec3EnvTest, TheSameTextWithSpec2HasTheCompatibilityLayer) {
     Index index;
     auto recipe = index.recipe(R"LUA(

@@ -118,6 +118,38 @@ function install() return probelib.word() == "lib" end
     EXPECT_TRUE(dotted.success) << dotted.error;
 }
 
+// A recipe in no index with libs of its own (a recipe given by path, a host's
+// local overlay) is read with the libs of the index the host names
+// (LoaderContext::pkgindex_dir), as its executor's top level is; its own
+// index comes first. Without one, a top-level import is a load error.
+TEST(Spec3EnvTest, ALoadedRecipeOutsideAnIndexReadsTheHostsIndexLibs) {
+    Index host;
+    host.lib("probelib", "local M = {}\nfunction M.word() return 'host' end\nreturn M\n");
+    const auto body = std::string(R"LUA(package = { spec = "3", name = "loose", xpm = { linux = { ["1.0.0"] = {} } } }
+import("xim.pkgindex.probelib")
+local word = probelib.word()
+function install() return true end
+)LUA");
+    const auto loose = host.root / "loose.lua";   // two levels from any index
+    std::ofstream(loose, std::ios::binary) << body;
+
+    auto read = load_package(loose, LoaderContext{"linux", "x86_64", host.root.string()});
+    EXPECT_TRUE(read.has_value()) << read.error();
+
+    auto alone = load_package(loose, LoaderContext{"linux", "x86_64", ""});
+    ASSERT_FALSE(alone.has_value());
+    EXPECT_NE(alone.error().find("not in an index"), std::string::npos) << alone.error();
+
+    // Its own index's lib is the one read: here it raises when called.
+    Index own;
+    own.lib("probelib", "local M = {}\nfunction M.word() error('own lib read') end\nreturn M\n");
+    const auto inside = own.root / "pkgs" / "p" / "loose.lua";
+    std::ofstream(inside, std::ios::binary) << body;
+    auto first = load_package(inside, LoaderContext{"linux", "x86_64", host.root.string()});
+    ASSERT_FALSE(first.has_value());
+    EXPECT_NE(first.error().find("own lib read"), std::string::npos) << first.error();
+}
+
 TEST(Spec3EnvTest, TheSameTextWithSpec2HasTheCompatibilityLayer) {
     Index index;
     auto recipe = index.recipe(R"LUA(

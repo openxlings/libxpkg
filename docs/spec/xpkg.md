@@ -324,7 +324,7 @@ An entry with no hash at all downloads unverified (for old recipes' sake).
 
 | Hook | Runs | Returns |
 |---|---|---|
-| `installed()` | before an install, to ask what is there | a version string, or nil |
+| `installed()` | before an install, to ask what is there | a non-empty version string: the package is there, and the host does not run `install()`; anything else (`nil`, `false`, `true`, `""`): it is not |
 | `install()` | once the download is in place (§5.2); adjusts the payload | nothing or `true` succeeds; `false` fails |
 | `config()` | after a successful install, once per scope (a SubOS, the system); registers, sets the environment | the same |
 | `uninstall()` | when the package is removed; withdraws what `config()` did that the host does not withdraw itself | the same |
@@ -498,7 +498,13 @@ unknown module is an error.
 | `log.debug`, `log.info`, `log.warn`, `log.error` | §7.1 | — |
 
 Registrations belong to the package: the host withdraws them when it removes
-it.
+it. A reinstall of the same release (a raised `revision`, a reconfiguration)
+registers what its `config()` declares then: what the release declared before
+and does not declare now is withdrawn, its shims and placed files with it, and
+what it declares for the first time joins the release where it is active
+(xlings 2026.12.5.3). An older host refuses a reinstall that drops a
+declaration, so an index whose oldest client is older keeps a revision
+additive.
 
 ### 7.1 What a recipe says (libxpkg 0.0.68)
 

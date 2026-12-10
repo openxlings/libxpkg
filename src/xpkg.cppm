@@ -8,6 +8,7 @@ module;
 #include <filesystem>
 #include <unordered_map>
 #include <expected>
+#include <map>
 #include <optional>
 
 export module mcpplibs.xpkg;
@@ -192,6 +193,18 @@ struct PlatformMatrix {
     ~PlatformMatrix();
 };
 
+// A command a package declares for the host to run (libxpkg 0.0.70): `runs`
+// (it starts files of a format) and `presents` (it presents a scope). `program`
+// is one of the package's programs; `command` is the argv, whose words may hold
+// the placeholders the declaration allows (`${program}`, `${file}`, `${argv0}`
+// for `runs`; `${program}`, `${scope}` for `presents`). A host runs only what an
+// installed package declared: a scope's configuration may choose a runner, never
+// bring a command.
+struct CommandTemplate {
+    std::string program;
+    std::vector<std::string> command;
+};
+
 struct Package {
     std::string spec;
     std::string name;
@@ -218,6 +231,15 @@ struct Package {
     // again (xpkg V2 spec, "host_facts"). Data, never a hook: checking it runs
     // none of the recipe's code. Empty when the recipe states none.
     std::unordered_map<std::string, std::vector<std::string>> host_facts;
+    // The formats the package's programs start (`runs = { ok = { program =
+    // "okrun", command = { "${program}", "--argv0=${argv0}", "--", "${file}" } } }`),
+    // keyed by format name: `ok`, `jar`, a platform's full name such as
+    // `linux-x86_64` (libxpkg 0.0.70). Empty when the recipe states none.
+    std::map<std::string, CommandTemplate> runs;
+    // The scopes the package presents (`presents = { luban = { program = "luban",
+    // command = { "${program}", "__present", "${scope}" } } }`), keyed by the
+    // presenter's name (libxpkg 0.0.70). Empty when the recipe states none.
+    std::map<std::string, CommandTemplate> presents;
     // What the loader dropped while reading the recipe, one line each (an
     // `extensions` value JSON cannot carry, an `extensions` over the limit, a
     // `host_facts` entry that is not an absolute path).

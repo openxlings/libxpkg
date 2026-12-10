@@ -219,6 +219,16 @@ struct XvmOp {
     std::string entry;
     std::string program;
 
+    // A program's startable file and how it is started (libxpkg 0.0.70, xpkg
+    // §7.2): `file` is relative to the payload root and may hold `${arch}`,
+    // which the host expands; `format` is its program format (empty: the
+    // host's native one); `runner` is the runner's package with an optional
+    // version condition in the `deps` grammar (`xim:okrun>=0.7.1`,
+    // `xim:okrun@0.7.3`). A package named in `runner` is in the recipe's deps.
+    std::string file;
+    std::string format;
+    std::string runner;
+
     // Arguments injected ahead of the user's own when a program shim
     // dispatches. Separate from `alias` on purpose: the only way to inject
     // anything today is to append it to the alias string, which consumers
@@ -1600,6 +1610,9 @@ public:
                 op.protocol   = read_field("protocol");
                 op.entry      = read_field("entry");
                 op.program    = read_field("program");
+                op.file       = read_field("file");
+                op.format     = read_field("format");
+                op.runner     = read_field("runner");
 
                 // Read args array (ordered; empty when absent)
                 lua::getfield(L_, -1, "args");

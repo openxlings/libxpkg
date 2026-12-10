@@ -487,6 +487,97 @@ get_host_facts(lua::State* L, int idx, std::vector<std::string>& warnings) {
     return facts;
 }
 
+// ---- runs, presents: commands a package declares (libxpkg 0.0.70) ----
+//
+// `runs = { <format> = { program = "<a program of the package>", command = { ... } } }`
+// and `presents = { <name> = { ... } }`. A format is a lower-case name (`ok`,
+// `jar`, `linux-x86_64`); `native` is the host's own and is never declared. A
+// word of `command` may hold only the placeholders of its table. What does not
+// fit is dropped with a warning: a command the host cannot read whole is not one
+// it may run.
+bool is_format_name(std::string_view s) {
+    if (s.empty() || !(s[0] >= 'a' && s[0] <= 'z')) return false;
+    return std::ranges::all_of(s, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+    });
+}
+
+bool placeholders_allowed(std::string_view word, std::span<const std::string_view> allowed) {
+    for (std::size_t at = word.find("${"); at != std::string_view::npos; at = word.find("${", at + 2)) {
+        const auto end = word.find('}', at);
+        if (end == std::string_view::npos) return false;
+        const auto name = word.substr(at, end - at + 1);
+        if (std::ranges::find(allowed, name) == allowed.end()) return false;
+    }
+    return true;
+}
+
+std::map<std::string, CommandTemplate>
+get_command_templates(lua::State* L, int idx, const char* field,
+                      std::span<const std::string_view> allowed,
+                      const std::vector<std::string>& programs,
+                      std::vector<std::string>& warnings) {
+    std::map<std::string, CommandTemplate> out;
+    const std::string table = field;
+    lua::getfield(L, idx, field);
+    const int type = lua::type(L, -1);
+    if (type != lua::TTABLE) {
+        if (type != lua::TNIL) warnings.push_back(table + ": not a table, dropped");
+        lua::pop(L, 1);
+        return out;
+    }
+    lua::pushnil(L);
+    while (lua::next(L, -2)) {
+        if (lua::type(L, -2) != lua::TSTRING) {
+            warnings.push_back(table + ": a key that is not a name, dropped");
+            lua::pop(L, 1);
+            continue;
+        }
+        const std::string key = lua::tostring(L, -2);
+        const std::string where = table + "." + key;
+        if (!is_format_name(key) || (table == "runs" && key == "native")) {
+            warnings.push_back(where + ": not a name this table takes, dropped");
+            lua::pop(L, 1);
+            continue;
+        }
+        if (lua::type(L, -1) != lua::TTABLE) {
+            warnings.push_back(where + ": not a table { program, command }, dropped");
+            lua::pop(L, 1);
+            continue;
+        }
+        CommandTemplate t;
+        lua::getfield(L, -1, "program");
+        if (lua::type(L, -1) == lua::TSTRING) t.program = lua::tostring(L, -1);
+        lua::pop(L, 1);
+        bool ok = !t.program.empty() && std::ranges::find(programs, t.program) != programs.end();
+        if (!ok) warnings.push_back(where + ".program: not one of package.programs, dropped");
+        lua::getfield(L, -1, "command");
+        if (ok && lua::type(L, -1) == lua::TTABLE) {
+            const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
+            for (lua::Integer i = 1; i <= count; ++i) {
+                lua::rawgeti(L, -1, i);
+                if (lua::type(L, -1) != lua::TSTRING) ok = false;
+                else t.command.emplace_back(lua::tostring(L, -1));
+                lua::pop(L, 1);
+            }
+            if (!ok) warnings.push_back(where + ".command: a word that is not a string, dropped");
+            else if (t.command.empty()) { ok = false; warnings.push_back(where + ".command: empty, dropped"); }
+            else if (!std::ranges::all_of(t.command, [&](const std::string& w) { return placeholders_allowed(w, allowed); })) {
+                ok = false;
+                warnings.push_back(where + ".command: a placeholder this table does not give, dropped");
+            }
+        } else if (ok) {
+            ok = false;
+            warnings.push_back(where + ".command: not a list of words, dropped");
+        }
+        lua::pop(L, 1);
+        if (ok) out.emplace(key, std::move(t));
+        lua::pop(L, 1);
+    }
+    lua::pop(L, 1);
+    return out;
+}
+
 PackageType parse_type(const std::string& s) {
     if (s == "script")   return PackageType::Script;
     if (s == "template") return PackageType::Template;
@@ -1356,6 +1447,12 @@ load_package(const fs::path& pkg_path, const LoaderContext& context) {
     p.xpm         = loader_detail::parse_xpm(L, pkg_idx, p.warnings);
     p.extensions  = loader_detail::get_extensions(L, pkg_idx, p.warnings);
     p.host_facts  = loader_detail::get_host_facts(L, pkg_idx, p.warnings);
+    {
+        static constexpr std::string_view kRuns[] = { "${program}", "${file}", "${argv0}" };
+        static constexpr std::string_view kPresents[] = { "${program}", "${scope}" };
+        p.runs     = loader_detail::get_command_templates(L, pkg_idx, "runs", kRuns, p.programs, p.warnings);
+        p.presents = loader_detail::get_command_templates(L, pkg_idx, "presents", kPresents, p.programs, p.warnings);
+    }
 
     lua::close(L);
     // An executor reads spec from the text, before the recipe runs

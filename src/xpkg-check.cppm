@@ -5,10 +5,10 @@ import mcpplibs.xpkg;
 import mcpplibs.xpkg.compat;
 import mcpplibs.xpkg.loader;
 import mcpplibs.xpkg.lua_stdlib;
-import mcpplibs.capi.lua;
+import mcpplibs.mwrap.lua;
 import std;
 
-namespace lua = mcpplibs::capi::lua;
+using namespace mcpplibs::mwrap::lua::macros;
 namespace fs  = std::filesystem;
 
 // The format's checker (design 2026-11-27 §9.9): what is wrong with a recipe by
@@ -119,26 +119,26 @@ bool is_name_char(char c) {
 std::vector<std::pair<std::string, std::string>> compat_names() {
     static const auto names = [] {
         std::vector<std::pair<std::string, std::string>> out;
-        lua::State* L = lua::L_newstate();
+        lua_State* L = luaL_newstate();
         if (!L) return out;
-        lua::L_openlibs(L);
-        if (lua::L_loadstring(L, std::string(detail::manifest_lua).c_str()) == lua::OK
-                && lua::pcall(L, 0, 1, 0) == lua::OK) {
-            lua::getfield(L, -1, "compat");
-            const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= count; ++i) {
-                lua::rawgeti(L, -1, i);
-                lua::rawgeti(L, -1, 1);
-                std::string name = lua::type(L, -1) == lua::TSTRING ? lua::tostring(L, -1) : "";
-                lua::pop(L, 1);
-                lua::rawgeti(L, -1, 2);
-                std::string instead = lua::type(L, -1) == lua::TSTRING ? lua::tostring(L, -1) : "";
-                lua::pop(L, 2);
+        luaL_openlibs(L);
+        if (luaL_loadstring(L, std::string(detail::manifest_lua).c_str()) == LUA_OK
+                && lua_pcall(L, 0, 1, 0) == LUA_OK) {
+            lua_getfield(L, -1, "compat");
+            const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= count; ++i) {
+                lua_rawgeti(L, -1, i);
+                lua_rawgeti(L, -1, 1);
+                std::string name = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+                lua_pop(L, 1);
+                lua_rawgeti(L, -1, 2);
+                std::string instead = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+                lua_pop(L, 2);
                 // "import of an unknown module" and the like are not names.
                 if (!name.empty() && name.find(' ') == std::string::npos) out.emplace_back(name, instead);
             }
         }
-        lua::close(L);
+        lua_close(L);
         return out;
     }();
     return names;
@@ -368,80 +368,80 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
 const InterfaceManifest& interface_manifest() {
     static const InterfaceManifest manifest = [] {
         InterfaceManifest out;
-        lua::State* L = lua::L_newstate();
+        lua_State* L = luaL_newstate();
         if (!L) return out;
-        lua::L_openlibs(L);
+        luaL_openlibs(L);
         const auto str = [L](int at) -> std::string {
-            return lua::type(L, at) == lua::TSTRING ? lua::tostring(L, at) : "";
+            return lua_type(L, at) == LUA_TSTRING ? lua_tostring(L, at) : "";
         };
         const auto field = [&](const char* key) {
-            lua::getfield(L, -1, key);
+            lua_getfield(L, -1, key);
             auto v = str(-1);
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             return v;
         };
         // The strings of the list at the top of the stack.
         const auto strings = [&] {
             std::vector<std::string> v;
-            const auto n = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= n; ++i) {
-                lua::rawgeti(L, -1, i);
+            const auto n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= n; ++i) {
+                lua_rawgeti(L, -1, i);
                 if (auto s = str(-1); !s.empty()) v.push_back(std::move(s));
-                lua::pop(L, 1);
+                lua_pop(L, 1);
             }
             return v;
         };
-        if (lua::L_loadstring(L, std::string(detail::manifest_lua).c_str()) == lua::OK
-                && lua::pcall(L, 0, 1, 0) == lua::OK) {
-            lua::getfield(L, -1, "modules");
-            const auto modules = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer m = 1; m <= modules; ++m) {
-                lua::rawgeti(L, -1, m);
+        if (luaL_loadstring(L, std::string(detail::manifest_lua).c_str()) == LUA_OK
+                && lua_pcall(L, 0, 1, 0) == LUA_OK) {
+            lua_getfield(L, -1, "modules");
+            const auto modules = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer m = 1; m <= modules; ++m) {
+                lua_rawgeti(L, -1, m);
                 InterfaceModule mod { .name = field("name"), .summary = field("summary") };
-                lua::getfield(L, -1, "entries");
-                const auto rows = static_cast<lua::Integer>(lua::rawlen(L, -1));
-                for (lua::Integer r = 1; r <= rows; ++r) {
-                    lua::rawgeti(L, -1, r);
+                lua_getfield(L, -1, "entries");
+                const auto rows = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                for (lua_Integer r = 1; r <= rows; ++r) {
+                    lua_rawgeti(L, -1, r);
                     InterfaceName row;
-                    lua::rawgeti(L, -1, 1); row.name = mod.name + "." + str(-1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 2); row.kind = str(-1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 3); row.signature = str(-1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 4); row.summary = str(-1); lua::pop(L, 1);
+                    lua_rawgeti(L, -1, 1); row.name = mod.name + "." + str(-1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 2); row.kind = str(-1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 3); row.signature = str(-1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 4); row.summary = str(-1); lua_pop(L, 1);
                     row.since = field("since");
                     row.platforms = field("platforms");
                     mod.names.push_back(std::move(row));
-                    lua::pop(L, 1);
+                    lua_pop(L, 1);
                 }
-                lua::pop(L, 2);
+                lua_pop(L, 2);
                 out.modules.push_back(std::move(mod));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
 
-            lua::getfield(L, -1, "stdlib");
-            lua::getfield(L, -1, "globals");   out.stdlib_globals = strings();   lua::pop(L, 1);
-            lua::getfield(L, -1, "libraries"); out.stdlib_libraries = strings(); lua::pop(L, 1);
-            lua::getfield(L, -1, "os");        out.stdlib_os = strings();        lua::pop(L, 1);
-            lua::pop(L, 1);
+            lua_getfield(L, -1, "stdlib");
+            lua_getfield(L, -1, "globals");   out.stdlib_globals = strings();   lua_pop(L, 1);
+            lua_getfield(L, -1, "libraries"); out.stdlib_libraries = strings(); lua_pop(L, 1);
+            lua_getfield(L, -1, "os");        out.stdlib_os = strings();        lua_pop(L, 1);
+            lua_pop(L, 1);
 
-            lua::getfield(L, -1, "host");
+            lua_getfield(L, -1, "host");
             out.host = strings();
-            lua::pop(L, 1);
+            lua_pop(L, 1);
 
-            lua::getfield(L, -1, "compat");
-            const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= count; ++i) {
-                lua::rawgeti(L, -1, i);
-                lua::rawgeti(L, -1, 1);
+            lua_getfield(L, -1, "compat");
+            const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= count; ++i) {
+                lua_rawgeti(L, -1, i);
+                lua_rawgeti(L, -1, 1);
                 auto name = str(-1);
-                lua::pop(L, 1);
-                lua::rawgeti(L, -1, 2);
+                lua_pop(L, 1);
+                lua_rawgeti(L, -1, 2);
                 auto instead = str(-1);
-                lua::pop(L, 2);
+                lua_pop(L, 2);
                 if (!name.empty()) out.compat.emplace_back(std::move(name), std::move(instead));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
-        lua::close(L);
+        lua_close(L);
         return out;
     }();
     return manifest;

@@ -25,10 +25,10 @@ import mcpplibs.xpkg.lua_stdlib;
 import mcpplibs.xpkg.shell;
 import mcpplibs.xpkg.fs;
 import mcpplibs.xpkg.loader;
-import mcpplibs.capi.lua;
+import mcpplibs.mwrap.lua;
 import std;
 
-namespace lua = mcpplibs::capi::lua;
+using namespace mcpplibs::mwrap::lua::macros;
 namespace fs  = std::filesystem;
 
 export namespace mcpplibs::xpkg {
@@ -321,42 +321,42 @@ constexpr std::string_view hook_name(HookType h) {
 }
 
 // Set a string field on the table at top of stack
-void set_string_field(lua::State* L, std::string_view key, std::string_view val) {
-    lua::pushstring(L, std::string(val).c_str());
-    lua::setfield(L, -2, std::string(key).c_str());
+void set_string_field(lua_State* L, std::string_view key, std::string_view val) {
+    lua_pushstring(L, std::string(val).c_str());
+    lua_setfield(L, -2, std::string(key).c_str());
 }
 
 
 // _LIBXPKG_ARCHS: the architecture identity table (arch_identities()) for the
 // Lua side, keyed by every canonical name and alias: { machine = e_machine,
 // bits = 32|64, name = canonical }.
-void inject_arch_identities(lua::State* L) {
-    lua::newtable(L);
+void inject_arch_identities(lua_State* L) {
+    lua_newtable(L);
     for (const auto& arch : arch_identities()) {
         auto push_identity = [&] {
-            lua::newtable(L);
-            lua::pushinteger(L, arch.elf_machine);
-            lua::setfield(L, -2, "machine");
-            lua::pushinteger(L, arch.elf_bits);
-            lua::setfield(L, -2, "bits");
-            lua::pushstring(L, std::string(arch.name).c_str());
-            lua::setfield(L, -2, "name");
+            lua_newtable(L);
+            lua_pushinteger(L, arch.elf_machine);
+            lua_setfield(L, -2, "machine");
+            lua_pushinteger(L, arch.elf_bits);
+            lua_setfield(L, -2, "bits");
+            lua_pushstring(L, std::string(arch.name).c_str());
+            lua_setfield(L, -2, "name");
         };
         push_identity();
-        lua::setfield(L, -2, std::string(arch.name).c_str());
+        lua_setfield(L, -2, std::string(arch.name).c_str());
         for (const auto alias : arch.aliases) {
             push_identity();
-            lua::setfield(L, -2, std::string(alias).c_str());
+            lua_setfield(L, -2, std::string(alias).c_str());
         }
     }
-    lua::setglobal(L, "_LIBXPKG_ARCHS");
+    lua_setglobal(L, "_LIBXPKG_ARCHS");
 }
 
 // Load all xim.libxpkg.* modules into _LIBXPKG_MODULES, then the compatibility layer
-bool load_stdlib(lua::State* L, std::string& err_out) {
+bool load_stdlib(lua_State* L, std::string& err_out) {
     // Create empty _LIBXPKG_MODULES table
-    lua::newtable(L);
-    lua::setglobal(L, "_LIBXPKG_MODULES");
+    lua_newtable(L);
+    lua_setglobal(L, "_LIBXPKG_MODULES");
     inject_arch_identities(L);
 
     // Each module script returns a table; store it into _LIBXPKG_MODULES[name]
@@ -377,36 +377,36 @@ bool load_stdlib(lua::State* L, std::string& err_out) {
 
     for (auto& m : mods) {
         // Load and compile the module source
-        if (lua::L_loadstring(L, m.src.data()) != lua::OK) {
+        if (luaL_loadstring(L, m.src.data()) != LUA_OK) {
             err_out = std::string("failed to compile module ") + m.name + ": "
-                    + lua::tostring(L, -1);
-            lua::pop(L, 1);
+                    + lua_tostring(L, -1);
+            lua_pop(L, 1);
             return false;
         }
         // Execute the chunk, requesting 1 return value (the module table)
-        if (lua::pcall(L, 0, 1, 0) != lua::OK) {
+        if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
             err_out = std::string("failed to run module ") + m.name + ": "
-                    + lua::tostring(L, -1);
-            lua::pop(L, 1);
+                    + lua_tostring(L, -1);
+            lua_pop(L, 1);
             return false;
         }
         // Stack: [module_table]
         // Store into _LIBXPKG_MODULES[name]
-        lua::getglobal(L, "_LIBXPKG_MODULES");  // stack: [module_table, modules]
-        lua::insert(L, -2);                      // stack: [modules, module_table]
-        lua::setfield(L, -2, m.name);            // modules[name] = module_table; stack: [modules]
-        lua::pop(L, 1);                          // stack: []
+        lua_getglobal(L, "_LIBXPKG_MODULES");  // stack: [module_table, modules]
+        lua_insert(L, -2);                      // stack: [modules, module_table]
+        lua_setfield(L, -2, m.name);            // modules[name] = module_table; stack: [modules]
+        lua_pop(L, 1);                          // stack: []
     }
 
     // The compatibility layer: import(), the os/io/global names of spec 1 and 2.
-    if (lua::L_loadstring(L, detail::compat_lua.data()) != lua::OK) {
-        err_out = "failed to load the compatibility layer: " + std::string(lua::tostring(L, -1));
-        lua::pop(L, 1);
+    if (luaL_loadstring(L, detail::compat_lua.data()) != LUA_OK) {
+        err_out = "failed to load the compatibility layer: " + std::string(lua_tostring(L, -1));
+        lua_pop(L, 1);
         return false;
     }
-    if (lua::pcall(L, 0, 0, 0) != lua::OK) {
-        err_out = "failed to run the compatibility layer: " + std::string(lua::tostring(L, -1));
-        lua::pop(L, 1);
+    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
+        err_out = "failed to run the compatibility layer: " + std::string(lua_tostring(L, -1));
+        lua_pop(L, 1);
         return false;
     }
 
@@ -417,17 +417,17 @@ bool load_stdlib(lua::State* L, std::string& err_out) {
     register_fs_module(L);
 
     // The interface manifest, and the environment of spec "3" built from it.
-    if (lua::L_loadstring(L, detail::manifest_lua.data()) != lua::OK
-            || lua::pcall(L, 0, 1, 0) != lua::OK) {
-        err_out = "failed to load the interface manifest: " + std::string(lua::tostring(L, -1));
-        lua::pop(L, 1);
+    if (luaL_loadstring(L, detail::manifest_lua.data()) != LUA_OK
+            || lua_pcall(L, 0, 1, 0) != LUA_OK) {
+        err_out = "failed to load the interface manifest: " + std::string(lua_tostring(L, -1));
+        lua_pop(L, 1);
         return false;
     }
-    lua::setglobal(L, "_LIBXPKG_MANIFEST");
-    if (lua::L_loadstring(L, detail::spec3_lua.data()) != lua::OK
-            || lua::pcall(L, 0, 0, 0) != lua::OK) {
-        err_out = "failed to load the spec 3 environment: " + std::string(lua::tostring(L, -1));
-        lua::pop(L, 1);
+    lua_setglobal(L, "_LIBXPKG_MANIFEST");
+    if (luaL_loadstring(L, detail::spec3_lua.data()) != LUA_OK
+            || lua_pcall(L, 0, 0, 0) != LUA_OK) {
+        err_out = "failed to load the spec 3 environment: " + std::string(lua_tostring(L, -1));
+        lua_pop(L, 1);
         return false;
     }
 
@@ -439,31 +439,31 @@ bool load_stdlib(lua::State* L, std::string& err_out) {
 // _LIBXPKG_TOPLEVEL_FORBIDDEN). The top level runs when the package table is
 // read too, where nothing is installed; it holds the package table, imports and
 // function definitions.
-void toplevel_call_hook(lua::State* L, lua::Debug* ar) {
-    if (ar->event != lua::HOOKCALL && ar->event != lua::HOOKTAILCALL) return;
-    if (!lua::getinfo(L, "f", ar)) return;
-    lua::getglobal(L, "_LIBXPKG_TOPLEVEL_FORBIDDEN");
-    if (lua::type(L, -1) != lua::TTABLE) {
-        lua::pop(L, 2);
+void toplevel_call_hook(lua_State* L, lua_Debug* ar) {
+    if (ar->event != LUA_HOOKCALL && ar->event != LUA_HOOKTAILCALL) return;
+    if (!lua_getinfo(L, "f", ar)) return;
+    lua_getglobal(L, "_LIBXPKG_TOPLEVEL_FORBIDDEN");
+    if (lua_type(L, -1) != LUA_TTABLE) {
+        lua_pop(L, 2);
         return;
     }
-    lua::pushvalue(L, -2);
-    lua::rawget(L, -2);
-    if (lua::type(L, -1) != lua::TSTRING) {
-        lua::pop(L, 3);
+    lua_pushvalue(L, -2);
+    lua_rawget(L, -2);
+    if (lua_type(L, -1) != LUA_TSTRING) {
+        lua_pop(L, 3);
         return;
     }
-    lua::L_where(L, 1);
-    lua::pushvalue(L, -2);
-    lua::pushstring(L, " is called at the top level of a recipe of spec \"3\"; "
+    luaL_where(L, 1);
+    lua_pushvalue(L, -2);
+    lua_pushstring(L, " is called at the top level of a recipe of spec \"3\"; "
                        "the top level holds the package table, imports and function definitions -- call it from a hook");
-    lua::concat(L, 3);
-    lua::error(L);
+    lua_concat(L, 3);
+    lua_error(L);
 }
 
 // Inject ExecutionContext into Lua as _RUNTIME global table
-void inject_context(lua::State* L, const mcpplibs::xpkg::ExecutionContext& ctx) {
-    lua::newtable(L);
+void inject_context(lua_State* L, const mcpplibs::xpkg::ExecutionContext& ctx) {
+    lua_newtable(L);
 
     set_string_field(L, "pkg_name",        ctx.pkg_name);
     set_string_field(L, "version",          ctx.version);
@@ -479,12 +479,12 @@ void inject_context(lua::State* L, const mcpplibs::xpkg::ExecutionContext& ctx) 
     set_string_field(L, "pkgindex_dir",      ctx.pkgindex_dir);
 
     auto push_string_array = [&](const std::vector<std::string>& v, const char* field) {
-        lua::newtable(L);
+        lua_newtable(L);
         for (int i = 0; i < (int)v.size(); ++i) {
-            lua::pushstring(L, v[i].c_str());
-            lua::rawseti(L, -2, i + 1);
+            lua_pushstring(L, v[i].c_str());
+            lua_rawseti(L, -2, i + 1);
         }
-        lua::setfield(L, -2, field);
+        lua_setfield(L, -2, field);
     };
     push_string_array(ctx.deps_list,         "deps_list");
     push_string_array(ctx.runtime_deps_list, "runtime_deps_list");
@@ -498,53 +498,53 @@ void inject_context(lua::State* L, const mcpplibs::xpkg::ExecutionContext& ctx) 
 
     // deps_exports: { [dep_spec] = { loader, libdirs, abi }, ... }
     // Only deps that declared exports show up here.
-    lua::newtable(L);
+    lua_newtable(L);
     for (auto& [dep_spec, e] : ctx.deps_exports) {
-        lua::newtable(L);
+        lua_newtable(L);
         set_string_field(L, "loader", e.loader);
         set_string_field(L, "abi",    e.abi);
         push_string_array(e.libdirs, "libdirs");
-        lua::pushboolean(L, e.libdirs_declared);
-        lua::setfield(L, -2, "libdirs_declared");
-        lua::setfield(L, -2, dep_spec.c_str());
+        lua_pushboolean(L, e.libdirs_declared);
+        lua_setfield(L, -2, "libdirs_declared");
+        lua_setfield(L, -2, dep_spec.c_str());
     }
-    lua::setfield(L, -2, "deps_exports");
+    lua_setfield(L, -2, "deps_exports");
 
     // resolved_deps: { [spec] = { name, version, install_dir, libdirs, source } }
     // Authoritative for dependencies represented by this resolver plan, unlike
     // deps_exports. Other host dependency domains are represented by the
     // explicit dependency_store_roots above.
-    lua::newtable(L);
+    lua_newtable(L);
     for (auto& [dep_spec, r] : ctx.resolved_deps) {
-        lua::newtable(L);
+        lua_newtable(L);
         set_string_field(L, "name",        r.name);
         set_string_field(L, "version",     r.version);
         set_string_field(L, "install_dir", r.install_dir);
         set_string_field(L, "source",      r.source);
         push_string_array(r.libdirs, "libdirs");
-        lua::setfield(L, -2, dep_spec.c_str());
+        lua_setfield(L, -2, dep_spec.c_str());
     }
-    lua::setfield(L, -2, "resolved_deps");
+    lua_setfield(L, -2, "resolved_deps");
 
     // self_exports: same shape as a single deps_exports entry. Empty
     // strings/arrays when the current package didn't declare exports.
-    lua::newtable(L);
+    lua_newtable(L);
     set_string_field(L, "loader", ctx.self_exports.loader);
     set_string_field(L, "abi",    ctx.self_exports.abi);
     push_string_array(ctx.self_exports.libdirs, "libdirs");
-    lua::pushboolean(L, ctx.self_exports.libdirs_declared);
-    lua::setfield(L, -2, "libdirs_declared");
-    lua::setfield(L, -2, "self_exports");
+    lua_pushboolean(L, ctx.self_exports.libdirs_declared);
+    lua_setfield(L, -2, "libdirs_declared");
+    lua_setfield(L, -2, "self_exports");
 
     // args as array table
-    lua::newtable(L);
+    lua_newtable(L);
     for (int i = 0; i < (int)ctx.args.size(); ++i) {
-        lua::pushstring(L, ctx.args[i].c_str());
-        lua::rawseti(L, -2, i + 1);
+        lua_pushstring(L, ctx.args[i].c_str());
+        lua_rawseti(L, -2, i + 1);
     }
-    lua::setfield(L, -2, "args");
+    lua_setfield(L, -2, "args");
 
-    lua::setglobal(L, "_RUNTIME");
+    lua_setglobal(L, "_RUNTIME");
 }
 
 constexpr std::string_view HOOK_OUTPUT_TRUNCATED_MARKER =
@@ -797,22 +797,22 @@ public:
     }
 };
 
-HookOutput* hook_output(lua::State* L) {
+HookOutput* hook_output(lua_State* L) {
     return static_cast<HookOutput*>(
-        lua::touserdata(L, lua::upvalueindex(1)));
+        lua_touserdata(L, lua_upvalueindex(1)));
 }
 
-void append_lua_value(lua::State* L, HookOutput& output, int index) {
-    unsigned long long size = 0;
-    const char* value = lua::L_tolstring(L, index, &size);
+void append_lua_value(lua_State* L, HookOutput& output, int index) {
+    std::size_t size = 0;
+    const char* value = luaL_tolstring(L, index, &size);
     if (value) output.append(std::string_view(value, size));
-    lua::pop(L, 1);
+    lua_pop(L, 1);
 }
 
-int capture_print(lua::State* L) {
+int capture_print(lua_State* L) {
     auto* output = hook_output(L);
     if (!output) return 0;
-    const int count = lua::gettop(L);
+    const int count = lua_gettop(L);
     for (int i = 1; i <= count; ++i) {
         if (i > 1) output->append("\t");
         append_lua_value(L, *output, i);
@@ -821,53 +821,53 @@ int capture_print(lua::State* L) {
     return 0;
 }
 
-int capture_io_write(lua::State* L) {
+int capture_io_write(lua_State* L) {
     auto* output = hook_output(L);
     if (output) {
-        const int count = lua::gettop(L);
+        const int count = lua_gettop(L);
         for (int i = 1; i <= count; ++i) append_lua_value(L, *output, i);
     }
-    lua::getglobal(L, "io");
-    lua::getfield(L, -1, "stdout");
-    lua::remove(L, -2);
+    lua_getglobal(L, "io");
+    lua_getfield(L, -1, "stdout");
+    lua_remove(L, -2);
     return 1;
 }
 
-int capture_stderr_write(lua::State* L) {
-    if (lua::rawequal(L, 1, lua::upvalueindex(2))) {
+int capture_stderr_write(lua_State* L) {
+    if (lua_rawequal(L, 1, lua_upvalueindex(2))) {
         auto* output = hook_output(L);
-        const int count = lua::gettop(L);
+        const int count = lua_gettop(L);
         if (output) {
             for (int i = 2; i <= count; ++i) append_lua_value(L, *output, i);
         }
-        lua::pushvalue(L, 1);
+        lua_pushvalue(L, 1);
         return 1;
     }
 
-    const int argumentCount = lua::gettop(L);
-    lua::pushvalue(L, lua::upvalueindex(3));
-    lua::insert(L, 1);
-    lua::call(L, argumentCount, lua::MULTRET);
-    return lua::gettop(L);
+    const int argumentCount = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(3));
+    lua_insert(L, 1);
+    lua_call(L, argumentCount, LUA_MULTRET);
+    return lua_gettop(L);
 }
 
 // os.execute while a hook runs with a log: the same call with the same results
 // as Lua 5.4's, but the child's fd 1 and 2 are the log. Upvalue 1 is the
 // HookLog, upvalue 2 the original os.execute.
-int hooked_os_execute(lua::State* L) {
-    auto* log = static_cast<HookLog*>(lua::touserdata(L, lua::upvalueindex(1)));
-    unsigned long long length = 0;
+int hooked_os_execute(lua_State* L) {
+    auto* log = static_cast<HookLog*>(lua_touserdata(L, lua_upvalueindex(1)));
+    std::size_t length = 0;
     // Nothing with a destructor may be live across this call: a bad argument
     // raises through it, exactly as it does in the original.
-    const char* cmd = lua::L_optlstring(L, 1, nullptr, &length);
+    const char* cmd = luaL_optlstring(L, 1, nullptr, &length);
     if (!cmd || !log || !log->active()) {
         // os.execute() with no command asks whether a shell exists, and a
         // reference kept past the hook must behave like the original again.
-        const int argumentCount = lua::gettop(L);
-        lua::pushvalue(L, lua::upvalueindex(2));
-        lua::insert(L, 1);
-        lua::call(L, argumentCount, lua::MULTRET);
-        return lua::gettop(L);
+        const int argumentCount = lua_gettop(L);
+        lua_pushvalue(L, lua_upvalueindex(2));
+        lua_insert(L, 1);
+        lua_call(L, argumentCount, LUA_MULTRET);
+        return lua_gettop(L);
     }
 
     const shell::Status status =
@@ -879,26 +879,26 @@ int hooked_os_execute(lua::State* L) {
 
 // _LIBXPKG_NOTICES: the list log.warn / log.error append to while a hook runs;
 // _LIBXPKG_CALL_FAILURES: the one compat.lua's _LIBXPKG_CALL_FAILED appends to.
-void begin_notices(lua::State* L) {
-    lua::newtable(L);
-    lua::setglobal(L, "_LIBXPKG_NOTICES");
-    lua::newtable(L);
-    lua::setglobal(L, "_LIBXPKG_CALL_FAILURES");
+void begin_notices(lua_State* L) {
+    lua_newtable(L);
+    lua_setglobal(L, "_LIBXPKG_NOTICES");
+    lua_newtable(L);
+    lua_setglobal(L, "_LIBXPKG_CALL_FAILURES");
 }
 
-std::vector<mcpplibs::xpkg::HookCallFailure> collect_call_failures(lua::State* L) {
+std::vector<mcpplibs::xpkg::HookCallFailure> collect_call_failures(lua_State* L) {
     std::vector<mcpplibs::xpkg::HookCallFailure> failures;
-    lua::getglobal(L, "_LIBXPKG_CALL_FAILURES");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-        for (lua::Integer i = 1; i <= count; ++i) {
-            lua::rawgeti(L, -1, i);
-            if (lua::type(L, -1) == lua::TTABLE) {
+    lua_getglobal(L, "_LIBXPKG_CALL_FAILURES");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+        for (lua_Integer i = 1; i <= count; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (lua_type(L, -1) == LUA_TTABLE) {
                 mcpplibs::xpkg::HookCallFailure f;
                 auto text = [&](const char* key) {
-                    lua::getfield(L, -1, key);
-                    std::string v = lua::type(L, -1) == lua::TSTRING ? lua::tostring(L, -1) : "";
-                    lua::pop(L, 1);
+                    lua_getfield(L, -1, key);
+                    std::string v = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+                    lua_pop(L, 1);
                     return v;
                 };
                 f.call = text("call");
@@ -906,37 +906,37 @@ std::vector<mcpplibs::xpkg::HookCallFailure> collect_call_failures(lua::State* L
                 f.why = text("why");
                 failures.push_back(std::move(f));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
     }
-    lua::pop(L, 1);
-    lua::pushnil(L);
-    lua::setglobal(L, "_LIBXPKG_CALL_FAILURES");
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    lua_setglobal(L, "_LIBXPKG_CALL_FAILURES");
     return failures;
 }
 
-std::vector<mcpplibs::xpkg::HookNotice> collect_notices(lua::State* L) {
+std::vector<mcpplibs::xpkg::HookNotice> collect_notices(lua_State* L) {
     std::vector<mcpplibs::xpkg::HookNotice> notices;
-    lua::getglobal(L, "_LIBXPKG_NOTICES");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        const auto count = static_cast<std::size_t>(lua::rawlen(L, -1));
+    lua_getglobal(L, "_LIBXPKG_NOTICES");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        const auto count = static_cast<std::size_t>(lua_rawlen(L, -1));
         for (std::size_t i = 1; i <= count && notices.size() < mcpplibs::xpkg::kMaxHookNotices; ++i) {
-            lua::rawgeti(L, -1, static_cast<lua::Integer>(i));
-            if (lua::type(L, -1) == lua::TTABLE) {
+            lua_rawgeti(L, -1, static_cast<lua_Integer>(i));
+            if (lua_type(L, -1) == LUA_TTABLE) {
                 mcpplibs::xpkg::HookNotice notice;
-                lua::getfield(L, -1, "level");
-                if (lua::type(L, -1) == lua::TSTRING) notice.level = lua::tostring(L, -1);
-                lua::pop(L, 1);
-                lua::getfield(L, -1, "text");
-                if (lua::type(L, -1) == lua::TSTRING) notice.text = lua::tostring(L, -1);
-                lua::pop(L, 1);
+                lua_getfield(L, -1, "level");
+                if (lua_type(L, -1) == LUA_TSTRING) notice.level = lua_tostring(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "text");
+                if (lua_type(L, -1) == LUA_TSTRING) notice.text = lua_tostring(L, -1);
+                lua_pop(L, 1);
                 if (notice.text.size() > mcpplibs::xpkg::kMaxHookNoticeBytes) {
                     notice.text.resize(mcpplibs::xpkg::kMaxHookNoticeBytes);
                     notice.text += " [...]";
                 }
                 notices.push_back(std::move(notice));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
         if (count > mcpplibs::xpkg::kMaxHookNotices) {
             notices.back() = {.level = "warn",
@@ -944,9 +944,9 @@ std::vector<mcpplibs::xpkg::HookNotice> collect_notices(lua::State* L) {
                                       + " more lines; the hook's output has them"};
         }
     }
-    lua::pop(L, 1);
-    lua::pushnil(L);
-    lua::setglobal(L, "_LIBXPKG_NOTICES");
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    lua_setglobal(L, "_LIBXPKG_NOTICES");
     return notices;
 }
 
@@ -955,62 +955,62 @@ std::vector<mcpplibs::xpkg::HookNotice> collect_notices(lua::State* L) {
 // The command of system.exec / system.run: a string is one shell line, a list
 // is a program and its arguments. Read without raising: what is wrong is
 // returned, and system.lua raises it at the recipe's line.
-std::expected<shell::Command, std::string> read_command(lua::State* L) {
+std::expected<shell::Command, std::string> read_command(lua_State* L) {
     shell::Command command;
-    if (lua::type(L, 1) == lua::TSTRING) {
-        command.line = lua::tostring(L, 1);
-    } else if (lua::type(L, 1) == lua::TTABLE) {
-        const auto count = static_cast<lua::Integer>(lua::rawlen(L, 1));
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        command.line = lua_tostring(L, 1);
+    } else if (lua_type(L, 1) == LUA_TTABLE) {
+        const auto count = static_cast<lua_Integer>(lua_rawlen(L, 1));
         if (count == 0) return std::unexpected("the command list is empty");
-        for (lua::Integer i = 1; i <= count; ++i) {
-            lua::rawgeti(L, 1, i);
-            const int type = lua::type(L, -1);
-            if (type != lua::TSTRING && type != lua::TNUMBER) {
-                std::string what = lua::L_typename(L, -1);
-                lua::pop(L, 1);
+        for (lua_Integer i = 1; i <= count; ++i) {
+            lua_rawgeti(L, 1, i);
+            const int type = lua_type(L, -1);
+            if (type != LUA_TSTRING && type != LUA_TNUMBER) {
+                std::string what = luaL_typename(L, -1);
+                lua_pop(L, 1);
                 return std::unexpected(std::format("element {} of the command list is a {}, not a string", i, what));
             }
-            command.argv.emplace_back(lua::tostring(L, -1));
-            lua::pop(L, 1);
+            command.argv.emplace_back(lua_tostring(L, -1));
+            lua_pop(L, 1);
         }
     } else {
-        return std::unexpected(std::format("the command is a {}, not a string or a list", lua::L_typename(L, 1)));
+        return std::unexpected(std::format("the command is a {}, not a string or a list", luaL_typename(L, 1)));
     }
-    if (lua::type(L, 2) == lua::TTABLE) {
-        lua::getfield(L, 2, "cwd");
-        if (lua::type(L, -1) == lua::TSTRING) command.cwd = lua::tostring(L, -1);
-        else if (lua::type(L, -1) != lua::TNIL) {
-            lua::pop(L, 1);
+    if (lua_type(L, 2) == LUA_TTABLE) {
+        lua_getfield(L, 2, "cwd");
+        if (lua_type(L, -1) == LUA_TSTRING) command.cwd = lua_tostring(L, -1);
+        else if (lua_type(L, -1) != LUA_TNIL) {
+            lua_pop(L, 1);
             return std::unexpected("cwd is not a string");
         }
-        lua::pop(L, 1);
-        lua::getfield(L, 2, "env");
-        if (lua::type(L, -1) == lua::TTABLE) {
-            lua::pushnil(L);
-            while (lua::next(L, -2)) {
-                if (lua::type(L, -2) != lua::TSTRING || lua::type(L, -1) != lua::TSTRING) {
-                    lua::pop(L, 3);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "env");
+        if (lua_type(L, -1) == LUA_TTABLE) {
+            lua_pushnil(L);
+            while (lua_next(L, -2)) {
+                if (lua_type(L, -2) != LUA_TSTRING || lua_type(L, -1) != LUA_TSTRING) {
+                    lua_pop(L, 3);
                     return std::unexpected("env maps names to strings");
                 }
-                command.env.emplace_back(lua::tostring(L, -2), lua::tostring(L, -1));
-                lua::pop(L, 1);
+                command.env.emplace_back(lua_tostring(L, -2), lua_tostring(L, -1));
+                lua_pop(L, 1);
             }
-        } else if (lua::type(L, -1) != lua::TNIL) {
-            lua::pop(L, 1);
+        } else if (lua_type(L, -1) != LUA_TNIL) {
+            lua_pop(L, 1);
             return std::unexpected("env is not a table");
         }
-        lua::pop(L, 1);
+        lua_pop(L, 1);
         // Same order on every run: environment entries are a set.
         std::ranges::sort(command.env);
     }
     return command;
 }
 
-bool option_flag(lua::State* L, const char* name) {
-    if (lua::type(L, 2) != lua::TTABLE) return false;
-    lua::getfield(L, 2, name);
-    const bool on = lua::toboolean(L, -1);
-    lua::pop(L, 1);
+bool option_flag(lua_State* L, const char* name) {
+    if (lua_type(L, 2) != LUA_TTABLE) return false;
+    lua_getfield(L, 2, name);
+    const bool on = lua_toboolean(L, -1);
+    lua_pop(L, 1);
     return on;
 }
 
@@ -1019,17 +1019,17 @@ bool option_flag(lua::State* L, const char* name) {
 // (will not start it as written). The child's stdout and stderr go to the
 // hook log while one is kept (the terminal for opt.tty, the result for
 // opt.capture's stdout). Upvalue 1 is the executor's HookLog.
-int lua_spawn(lua::State* L) {
-    auto* log = static_cast<HookLog*>(lua::touserdata(L, lua::upvalueindex(1)));
+int lua_spawn(lua_State* L) {
+    auto* log = static_cast<HookLog*>(lua_touserdata(L, lua_upvalueindex(1)));
     const bool capture = option_flag(L, "capture");
     const bool tty = option_flag(L, "tty");
     {
         auto command = read_command(L);
         if (!command) {
-            lua::pushstring(L, "refused");
-            lua::pushinteger(L, 0);
-            lua::pushstring(L, "");
-            lua::pushstring(L, command.error().c_str());
+            lua_pushstring(L, "refused");
+            lua_pushinteger(L, 0);
+            lua_pushstring(L, "");
+            lua_pushstring(L, command.error().c_str());
             return 4;
         }
         const bool logged = log && log->active() && !tty;
@@ -1045,28 +1045,28 @@ int lua_spawn(lua::State* L) {
             case shell::Status::Kind::Failed:  status = "failed"; break;
             case shell::Status::Kind::Refused: status = "refused"; break;
         }
-        lua::pushstring(L, status);
-        lua::pushinteger(L, ran.status.code);
-        lua::pushlstring(L, ran.output.data(), ran.output.size());
-        if (ran.status.message.empty()) lua::pushnil(L);
-        else lua::pushstring(L, ran.status.message.c_str());
+        lua_pushstring(L, status);
+        lua_pushinteger(L, ran.status.code);
+        lua_pushlstring(L, ran.output.data(), ran.output.size());
+        if (ran.status.message.empty()) lua_pushnil(L);
+        else lua_pushstring(L, ran.status.message.c_str());
     }
     return 4;
 }
 
 // fs.extract(archive, dir, { strip = n }): the host's extractor (its port),
 // as an action. Upvalue 1 is the executor's HostPorts.
-int lua_extract(lua::State* L) {
-    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua::touserdata(L, lua::upvalueindex(1)));
-    const char* archive = lua::L_checklstring(L, 1, nullptr);
-    const char* dir = lua::L_checklstring(L, 2, nullptr);
-    lua::Integer strip = 0;
+int lua_extract(lua_State* L) {
+    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const char* archive = luaL_checklstring(L, 1, nullptr);
+    const char* dir = luaL_checklstring(L, 2, nullptr);
+    lua_Integer strip = 0;
     bool strip_ok = true;
-    if (lua::type(L, 3) == lua::TTABLE) {
-        lua::getfield(L, 3, "strip");
-        if (lua::isinteger(L, -1)) strip = lua::tointeger(L, -1);
-        else if (lua::type(L, -1) != lua::TNIL) strip_ok = false;
-        lua::pop(L, 1);
+    if (lua_type(L, 3) == LUA_TTABLE) {
+        lua_getfield(L, 3, "strip");
+        if (lua_isinteger(L, -1)) strip = lua_tointeger(L, -1);
+        else if (lua_type(L, -1) != LUA_TNIL) strip_ok = false;
+        lua_pop(L, 1);
     }
     bool bad = false;
     {
@@ -1088,32 +1088,32 @@ int lua_extract(lua::State* L) {
             bad = true;
         }
     }
-    if (bad) return lua::error(L);
-    lua::pushboolean(L, 1);
+    if (bad) return lua_error(L);
+    lua_pushboolean(L, 1);
     return 1;
 }
 
 // One warning through the log module. Called with capture already installed,
 // so it lands in HookResult::output and not on the terminal.
-void warn_through_log_module(lua::State* L, const std::string& message) {
-    const int top = lua::gettop(L);
-    lua::getglobal(L, "_LIBXPKG_MODULES");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        lua::getfield(L, -1, "log");
-        if (lua::type(L, -1) == lua::TTABLE) {
-            lua::getfield(L, -1, "warn");
-            if (lua::type(L, -1) == lua::TFUNCTION) {
-                lua::pushstring(L, "%s");
-                lua::pushstring(L, message.c_str());
-                lua::pcall(L, 2, 0, 0);
+void warn_through_log_module(lua_State* L, const std::string& message) {
+    const int top = lua_gettop(L);
+    lua_getglobal(L, "_LIBXPKG_MODULES");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        lua_getfield(L, -1, "log");
+        if (lua_type(L, -1) == LUA_TTABLE) {
+            lua_getfield(L, -1, "warn");
+            if (lua_type(L, -1) == LUA_TFUNCTION) {
+                lua_pushstring(L, "%s");
+                lua_pushstring(L, message.c_str());
+                lua_pcall(L, 2, 0, 0);
             }
         }
     }
-    lua::settop(L, top);
+    lua_settop(L, top);
 }
 
 class HookCapture {
-    lua::State* L_ = nullptr;
+    lua_State* L_ = nullptr;
     HookOutput& output_;
     HookLog* log_ = nullptr;
     int osExecuteRef_ = 0;
@@ -1128,13 +1128,13 @@ class HookCapture {
         if (!L_) return;
 
         if (osExecuteRef_ != 0) {
-            lua::getglobal(L_, "os");
-            if (lua::type(L_, -1) == lua::TTABLE) {
-                lua::rawgeti(L_, lua::REGISTRYINDEX, osExecuteRef_);
-                lua::setfield(L_, -2, "execute");
+            lua_getglobal(L_, "os");
+            if (lua_type(L_, -1) == LUA_TTABLE) {
+                lua_rawgeti(L_, LUA_REGISTRYINDEX, osExecuteRef_);
+                lua_setfield(L_, -2, "execute");
             }
-            lua::pop(L_, 1);
-            lua::L_unref(L_, lua::REGISTRYINDEX, osExecuteRef_);
+            lua_pop(L_, 1);
+            luaL_unref(L_, LUA_REGISTRYINDEX, osExecuteRef_);
             osExecuteRef_ = 0;
         }
         if (log_) {
@@ -1142,85 +1142,85 @@ class HookCapture {
             log_->end();
         }
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, ioRef_);
-        lua::rawgeti(L_, lua::REGISTRYINDEX, ioWriteRef_);
-        lua::setfield(L_, -2, "write");
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrRef_);
-        lua::setfield(L_, -2, "stderr");
-        lua::setglobal(L_, "io");
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, ioRef_);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, ioWriteRef_);
+        lua_setfield(L_, -2, "write");
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrRef_);
+        lua_setfield(L_, -2, "stderr");
+        lua_setglobal(L_, "io");
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrMethodsRef_);
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrWriteRef_);
-        lua::setfield(L_, -2, "write");
-        lua::pop(L_, 1);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrMethodsRef_);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrWriteRef_);
+        lua_setfield(L_, -2, "write");
+        lua_pop(L_, 1);
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, printRef_);
-        lua::setglobal(L_, "print");
-        lua::L_unref(L_, lua::REGISTRYINDEX, printRef_);
-        lua::L_unref(L_, lua::REGISTRYINDEX, ioRef_);
-        lua::L_unref(L_, lua::REGISTRYINDEX, ioWriteRef_);
-        lua::L_unref(L_, lua::REGISTRYINDEX, stderrRef_);
-        lua::L_unref(L_, lua::REGISTRYINDEX, stderrMethodsRef_);
-        lua::L_unref(L_, lua::REGISTRYINDEX, stderrWriteRef_);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, printRef_);
+        lua_setglobal(L_, "print");
+        luaL_unref(L_, LUA_REGISTRYINDEX, printRef_);
+        luaL_unref(L_, LUA_REGISTRYINDEX, ioRef_);
+        luaL_unref(L_, LUA_REGISTRYINDEX, ioWriteRef_);
+        luaL_unref(L_, LUA_REGISTRYINDEX, stderrRef_);
+        luaL_unref(L_, LUA_REGISTRYINDEX, stderrMethodsRef_);
+        luaL_unref(L_, LUA_REGISTRYINDEX, stderrWriteRef_);
         L_ = nullptr;
     }
 
 public:
     // `log` is null for a hook that asked for none: nothing below changes then.
-    HookCapture(lua::State* L, HookOutput& output, HookLog* log = nullptr)
+    HookCapture(lua_State* L, HookOutput& output, HookLog* log = nullptr)
         : L_(L), output_(output), log_(log) {
         output_.reset();
         output_.attach(log_);
 
-        lua::getglobal(L_, "print");
-        printRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
-        lua::getglobal(L_, "io");
-        ioRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
+        lua_getglobal(L_, "print");
+        printRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+        lua_getglobal(L_, "io");
+        ioRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, ioRef_);
-        lua::getfield(L_, -1, "write");
-        ioWriteRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
-        lua::getfield(L_, -1, "stderr");
-        stderrRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, ioRef_);
+        lua_getfield(L_, -1, "write");
+        ioWriteRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+        lua_getfield(L_, -1, "stderr");
+        stderrRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrRef_);
-        lua::getmetatable(L_, -1);
-        lua::getfield(L_, -1, "__index");
-        stderrMethodsRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
-        lua::pop(L_, 2);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrRef_);
+        lua_getmetatable(L_, -1);
+        lua_getfield(L_, -1, "__index");
+        stderrMethodsRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+        lua_pop(L_, 2);
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrMethodsRef_);
-        lua::getfield(L_, -1, "write");
-        stderrWriteRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
-        lua::pop(L_, 1);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrMethodsRef_);
+        lua_getfield(L_, -1, "write");
+        stderrWriteRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+        lua_pop(L_, 1);
 
-        lua::pushlightuserdata(L_, &output_);
-        lua::pushcclosure(L_, capture_print, 1);
-        lua::setglobal(L_, "print");
+        lua_pushlightuserdata(L_, &output_);
+        lua_pushcclosure(L_, capture_print, 1);
+        lua_setglobal(L_, "print");
 
-        lua::pushlightuserdata(L_, &output_);
-        lua::pushcclosure(L_, capture_io_write, 1);
-        lua::setfield(L_, -2, "write");
+        lua_pushlightuserdata(L_, &output_);
+        lua_pushcclosure(L_, capture_io_write, 1);
+        lua_setfield(L_, -2, "write");
 
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrMethodsRef_);
-        lua::pushlightuserdata(L_, &output_);
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrRef_);
-        lua::rawgeti(L_, lua::REGISTRYINDEX, stderrWriteRef_);
-        lua::pushcclosure(L_, capture_stderr_write, 3);
-        lua::setfield(L_, -2, "write");
-        lua::pop(L_, 2);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrMethodsRef_);
+        lua_pushlightuserdata(L_, &output_);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrRef_);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, stderrWriteRef_);
+        lua_pushcclosure(L_, capture_stderr_write, 3);
+        lua_setfield(L_, -2, "write");
+        lua_pop(L_, 2);
 
         if (log_) {
-            lua::getglobal(L_, "os");
-            if (lua::type(L_, -1) == lua::TTABLE) {
-                lua::getfield(L_, -1, "execute");
-                osExecuteRef_ = lua::L_ref(L_, lua::REGISTRYINDEX);
-                lua::pushlightuserdata(L_, log_);
-                lua::rawgeti(L_, lua::REGISTRYINDEX, osExecuteRef_);
-                lua::pushcclosure(L_, hooked_os_execute, 2);
-                lua::setfield(L_, -2, "execute");
+            lua_getglobal(L_, "os");
+            if (lua_type(L_, -1) == LUA_TTABLE) {
+                lua_getfield(L_, -1, "execute");
+                osExecuteRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+                lua_pushlightuserdata(L_, log_);
+                lua_rawgeti(L_, LUA_REGISTRYINDEX, osExecuteRef_);
+                lua_pushcclosure(L_, hooked_os_execute, 2);
+                lua_setfield(L_, -2, "execute");
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         }
     }
 
@@ -1250,7 +1250,7 @@ public:
 export namespace mcpplibs::xpkg {
 
 class PackageExecutor {
-    lua::State* L_   = nullptr;
+    lua_State* L_   = nullptr;
     fs::path    pkg_ ;
     ExecutionBoundary boundary_;
     HookResponse boundaryResponse_;
@@ -1272,35 +1272,35 @@ class PackageExecutor {
     // A value the recipe defined (a hook, xpkg_main), pushed.
     void push_recipe_value_(std::string_view name) const {
         if (recipeEnv_ != 0) {
-            lua::rawgeti(L_, lua::REGISTRYINDEX, recipeEnv_);
-            lua::getfield(L_, -1, std::string(name).c_str());
-            lua::remove(L_, -2);
+            lua_rawgeti(L_, LUA_REGISTRYINDEX, recipeEnv_);
+            lua_getfield(L_, -1, std::string(name).c_str());
+            lua_remove(L_, -2);
         } else {
-            lua::getglobal(L_, std::string(name).c_str());
+            lua_getglobal(L_, std::string(name).c_str());
         }
     }
 
     // The functions whose state is this executor's: the process layer (it
     // writes to the hook log) and the host's extractor.
     void register_host_functions_() {
-        lua::pushlightuserdata(L_, hookLog_.get());
-        lua::pushcclosure(L_, detail::lua_spawn, 1);
-        lua::setglobal(L_, "_LIBXPKG_SPAWN");
-        lua::getglobal(L_, "_LIBXPKG_MODULES");
-        if (lua::type(L_, -1) == lua::TTABLE) {
-            lua::getfield(L_, -1, "fs");
-            if (lua::type(L_, -1) == lua::TTABLE) {
-                lua::pushlightuserdata(L_, ports_.get());
-                lua::pushcclosure(L_, detail::lua_extract, 1);
-                lua::setfield(L_, -2, "extract");
+        lua_pushlightuserdata(L_, hookLog_.get());
+        lua_pushcclosure(L_, detail::lua_spawn, 1);
+        lua_setglobal(L_, "_LIBXPKG_SPAWN");
+        lua_getglobal(L_, "_LIBXPKG_MODULES");
+        if (lua_type(L_, -1) == LUA_TTABLE) {
+            lua_getfield(L_, -1, "fs");
+            if (lua_type(L_, -1) == LUA_TTABLE) {
+                lua_pushlightuserdata(L_, ports_.get());
+                lua_pushcclosure(L_, detail::lua_extract, 1);
+                lua_setfield(L_, -2, "extract");
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         }
-        lua::pop(L_, 1);
+        lua_pop(L_, 1);
     }
 
 public:
-    explicit PackageExecutor(lua::State* L, fs::path pkg)
+    explicit PackageExecutor(lua_State* L, fs::path pkg)
         : L_(L), pkg_(std::move(pkg)) {
         if (L_) register_host_functions_();
     }
@@ -1319,48 +1319,48 @@ public:
         if (!declared) return declared.error();
         const fs::path recipe_template = declared->recipe_template;
         if (!spec3) {
-            if (lua::L_dofile(L_, file.string().c_str()) == lua::OK
-                    && (recipe_template.empty() || lua::L_dofile(L_, recipe_template.string().c_str()) == lua::OK))
+            if (luaL_dofile(L_, file.string().c_str()) == LUA_OK
+                    && (recipe_template.empty() || luaL_dofile(L_, recipe_template.string().c_str()) == LUA_OK))
                 return std::nullopt;
-            std::string err = lua::tostring(L_, -1);
-            lua::pop(L_, 1);
+            std::string err = lua_tostring(L_, -1);
+            lua_pop(L_, 1);
             return err;
         }
-        lua::getglobal(L_, "_LIBXPKG_SPEC3_ENV");
-        if (lua::pcall(L_, 0, 1, 0) != lua::OK || lua::type(L_, -1) != lua::TTABLE) {
-            std::string err = lua::type(L_, -1) == lua::TSTRING ? lua::tostring(L_, -1) : "no environment";
-            lua::pop(L_, 1);
+        lua_getglobal(L_, "_LIBXPKG_SPEC3_ENV");
+        if (lua_pcall(L_, 0, 1, 0) != LUA_OK || lua_type(L_, -1) != LUA_TTABLE) {
+            std::string err = lua_type(L_, -1) == LUA_TSTRING ? lua_tostring(L_, -1) : "no environment";
+            lua_pop(L_, 1);
             return "the spec 3 environment: " + err;
         }
-        recipeEnv_ = lua::L_ref(L_, lua::REGISTRYINDEX);
-        if (lua::L_loadfilex(L_, file.string().c_str(), "t") != lua::OK) {
-            std::string err = lua::tostring(L_, -1);
-            lua::pop(L_, 1);
+        recipeEnv_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+        if (luaL_loadfilex(L_, file.string().c_str(), "t") != LUA_OK) {
+            std::string err = lua_tostring(L_, -1);
+            lua_pop(L_, 1);
             return err;
         }
-        lua::rawgeti(L_, lua::REGISTRYINDEX, recipeEnv_);
-        lua::setupvalue(L_, -2, 1);  // the chunk's _ENV
-        lua::sethook(L_, detail::toplevel_call_hook, lua::MASKCALL, 0);
-        int status = lua::pcall(L_, 0, 0, 0);
-        if (status == lua::OK && !recipe_template.empty()) {
-            status = lua::L_loadfilex(L_, recipe_template.string().c_str(), "t");
-            if (status == lua::OK) {
-                lua::rawgeti(L_, lua::REGISTRYINDEX, recipeEnv_);
-                lua::setupvalue(L_, -2, 1);
-                status = lua::pcall(L_, 0, 0, 0);
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, recipeEnv_);
+        lua_setupvalue(L_, -2, 1);  // the chunk's _ENV
+        lua_sethook(L_, detail::toplevel_call_hook, LUA_MASKCALL, 0);
+        int status = lua_pcall(L_, 0, 0, 0);
+        if (status == LUA_OK && !recipe_template.empty()) {
+            status = luaL_loadfilex(L_, recipe_template.string().c_str(), "t");
+            if (status == LUA_OK) {
+                lua_rawgeti(L_, LUA_REGISTRYINDEX, recipeEnv_);
+                lua_setupvalue(L_, -2, 1);
+                status = lua_pcall(L_, 0, 0, 0);
             }
         }
-        lua::sethook(L_, nullptr, 0, 0);
-        if (status == lua::OK) return std::nullopt;
-        std::string err = lua::tostring(L_, -1) ? lua::tostring(L_, -1) : "error";
-        lua::pop(L_, 1);
+        lua_sethook(L_, nullptr, 0, 0);
+        if (status == LUA_OK) return std::nullopt;
+        std::string err = lua_tostring(L_, -1) ? lua_tostring(L_, -1) : "error";
+        lua_pop(L_, 1);
         return err;
     }
 
     PackageExecutor(fs::path pkg, ExecutionBoundary boundary, HookResponse loaded);
 
     ~PackageExecutor() {
-        if (L_) { lua::close(L_); L_ = nullptr; }
+        if (L_) { lua_close(L_); L_ = nullptr; }
     }
 
     PackageExecutor(const PackageExecutor&)            = delete;
@@ -1380,7 +1380,7 @@ public:
 
     PackageExecutor& operator=(PackageExecutor&& o) noexcept {
         if (this != &o) {
-            if (L_) lua::close(L_);
+            if (L_) lua_close(L_);
             L_   = std::exchange(o.L_, nullptr);
             pkg_ = std::move(o.pkg_);
             boundary_ = std::move(o.boundary_);
@@ -1398,8 +1398,8 @@ public:
     bool has_hook(HookType hook) const {
         if (boundary_) return boundaryResponse_.hooks.at(static_cast<std::size_t>(hook));
         push_recipe_value_(detail::hook_name(hook));
-        bool found = (lua::type(L_, -1) == lua::TFUNCTION);
-        lua::pop(L_, 1);
+        bool found = (lua_type(L_, -1) == LUA_TFUNCTION);
+        lua_pop(L_, 1);
         return found;
     }
 
@@ -1411,8 +1411,8 @@ public:
         auto name = detail::hook_name(hook);
         push_recipe_value_(name);
 
-        if (lua::type(L_, -1) != lua::TFUNCTION) {
-            lua::pop(L_, 1);
+        if (lua_type(L_, -1) != LUA_TFUNCTION) {
+            lua_pop(L_, 1);
             return HookResult{ .success = false,
                                .error   = "hook not found: " + std::string(name) };
         }
@@ -1435,27 +1435,27 @@ public:
         // After the host's own warning above: notices are what the recipe says.
         detail::begin_notices(L_);
         HookResult result;
-        if (lua::pcall(L_, 0, 1, 0) == lua::OK) {
-            int t = lua::type(L_, -1);
-            if (t == lua::TBOOLEAN) {
-                result.success = lua::toboolean(L_, -1);
+        if (lua_pcall(L_, 0, 1, 0) == LUA_OK) {
+            int t = lua_type(L_, -1);
+            if (t == LUA_TBOOLEAN) {
+                result.success = lua_toboolean(L_, -1);
                 if (!result.success) {
                     result.error = std::string(name) + " hook returned false";
                 }
-            } else if (t == lua::TSTRING) {
-                result.version = lua::tostring(L_, -1);
+            } else if (t == LUA_TSTRING) {
+                result.version = lua_tostring(L_, -1);
                 result.success = !result.version.empty();
             } else {
                 // nil or anything else: treat as success (hook ran without error)
                 result.success = true;
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         } else {
             result.success = false;
-            if (const char* error = lua::tostring(L_, -1)) {
+            if (const char* error = lua_tostring(L_, -1)) {
                 result.error = error;
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         }
 
         if (!result.success && result.error.empty()) {
@@ -1526,26 +1526,26 @@ public:
             return ep.apply_auto()
         )__LUA__";
         HookResult result;
-        if (lua::L_loadstring(L_, script) != lua::OK) {
+        if (luaL_loadstring(L_, script) != LUA_OK) {
             result.success = false;
-            result.error = lua::tostring(L_, -1);
-            lua::pop(L_, 1);
+            result.error = lua_tostring(L_, -1);
+            lua_pop(L_, 1);
             return result;
         }
-        if (lua::pcall(L_, 0, 1, 0) == lua::OK) {
+        if (lua_pcall(L_, 0, 1, 0) == LUA_OK) {
             result.success = true;
-            if (lua::type(L_, -1) == lua::TTABLE) {
+            if (lua_type(L_, -1) == LUA_TTABLE) {
                 ElfpatchResult r;
                 auto integer = [&](const char* key) {
-                    lua::getfield(L_, -1, key);
-                    const int v = lua::isinteger(L_, -1) ? static_cast<int>(lua::tointeger(L_, -1)) : 0;
-                    lua::pop(L_, 1);
+                    lua_getfield(L_, -1, key);
+                    const int v = lua_isinteger(L_, -1) ? static_cast<int>(lua_tointeger(L_, -1)) : 0;
+                    lua_pop(L_, 1);
                     return v;
                 };
                 auto text = [&](const char* key) {
-                    lua::getfield(L_, -1, key);
-                    std::string v = lua::type(L_, -1) == lua::TSTRING ? lua::tostring(L_, -1) : "";
-                    lua::pop(L_, 1);
+                    lua_getfield(L_, -1, key);
+                    std::string v = lua_type(L_, -1) == LUA_TSTRING ? lua_tostring(L_, -1) : "";
+                    lua_pop(L_, 1);
                     return v;
                 };
                 r.outcome = text("outcome");
@@ -1563,11 +1563,11 @@ public:
             } else {
                 result.output = "no-ep 0 0 0";
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         } else {
             result.success = false;
-            result.error = lua::tostring(L_, -1);
-            lua::pop(L_, 1);
+            result.error = lua_tostring(L_, -1);
+            lua_pop(L_, 1);
         }
         return result;
     }
@@ -1575,22 +1575,22 @@ public:
     std::vector<XvmOp> xvm_operations() {
         if (boundary_) return boundaryResponse_.xvm_ops;
         std::vector<XvmOp> ops;
-        lua::getglobal(L_, "_XVM_OPS");
-        if (lua::type(L_, -1) != lua::TTABLE) {
-            lua::pop(L_, 1);
+        lua_getglobal(L_, "_XVM_OPS");
+        if (lua_type(L_, -1) != LUA_TTABLE) {
+            lua_pop(L_, 1);
             return ops;
         }
-        int len = (int)lua::rawlen(L_, -1);
+        int len = (int)lua_rawlen(L_, -1);
         for (int i = 1; i <= len; ++i) {
-            lua::rawgeti(L_, -1, i);
-            if (lua::type(L_, -1) == lua::TTABLE) {
+            lua_rawgeti(L_, -1, i);
+            if (lua_type(L_, -1) == LUA_TTABLE) {
                 XvmOp op;
                 auto read_field = [&](const char* key) -> std::string {
-                    lua::getfield(L_, -1, key);
+                    lua_getfield(L_, -1, key);
                     std::string val;
-                    if (lua::type(L_, -1) == lua::TSTRING)
-                        val = lua::tostring(L_, -1);
-                    lua::pop(L_, 1);
+                    if (lua_type(L_, -1) == LUA_TSTRING)
+                        val = lua_tostring(L_, -1);
+                    lua_pop(L_, 1);
                     return val;
                 };
                 op.op         = read_field("op");
@@ -1615,41 +1615,41 @@ public:
                 op.runner     = read_field("runner");
 
                 // Read args array (ordered; empty when absent)
-                lua::getfield(L_, -1, "args");
-                if (lua::type(L_, -1) == lua::TTABLE) {
+                lua_getfield(L_, -1, "args");
+                if (lua_type(L_, -1) == LUA_TTABLE) {
                     for (int i = 1;; ++i) {
-                        lua::rawgeti(L_, -1, i);
-                        if (lua::type(L_, -1) != lua::TSTRING) {
-                            lua::pop(L_, 1);
+                        lua_rawgeti(L_, -1, i);
+                        if (lua_type(L_, -1) != LUA_TSTRING) {
+                            lua_pop(L_, 1);
                             break;
                         }
-                        op.args.emplace_back(lua::tostring(L_, -1));
-                        lua::pop(L_, 1);
+                        op.args.emplace_back(lua_tostring(L_, -1));
+                        lua_pop(L_, 1);
                     }
                 }
-                lua::pop(L_, 1);
+                lua_pop(L_, 1);
 
                 // Read envs table (key-value pairs)
-                lua::getfield(L_, -1, "envs");
-                if (lua::type(L_, -1) == lua::TTABLE) {
-                    lua::pushnil(L_);
-                    while (lua::next(L_, -2)) {
-                        if (lua::type(L_, -2) == lua::TSTRING &&
-                            lua::type(L_, -1) == lua::TSTRING) {
+                lua_getfield(L_, -1, "envs");
+                if (lua_type(L_, -1) == LUA_TTABLE) {
+                    lua_pushnil(L_);
+                    while (lua_next(L_, -2)) {
+                        if (lua_type(L_, -2) == LUA_TSTRING &&
+                            lua_type(L_, -1) == LUA_TSTRING) {
                             op.envs.emplace_back(
-                                lua::tostring(L_, -2),
-                                lua::tostring(L_, -1));
+                                lua_tostring(L_, -2),
+                                lua_tostring(L_, -1));
                         }
-                        lua::pop(L_, 1);
+                        lua_pop(L_, 1);
                     }
                 }
-                lua::pop(L_, 1);
+                lua_pop(L_, 1);
 
                 ops.push_back(std::move(op));
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         }
-        lua::pop(L_, 1);
+        lua_pop(L_, 1);
         return ops;
     }
 
@@ -1658,31 +1658,31 @@ public:
         if (boundary_) return execute_external_(HookAction::RunScript, ctx);
         detail::inject_context(L_, ctx);
 
-        lua::newtable(L_);
-        lua::setglobal(L_, "_XVM_OPS");
-        lua::newtable(L_);
-        lua::setglobal(L_, "_INSTALL_REQUESTS");
+        lua_newtable(L_);
+        lua_setglobal(L_, "_XVM_OPS");
+        lua_newtable(L_);
+        lua_setglobal(L_, "_INSTALL_REQUESTS");
 
         push_recipe_value_("xpkg_main");
-        if (lua::type(L_, -1) != lua::TFUNCTION) {
-            lua::pop(L_, 1);
+        if (lua_type(L_, -1) != LUA_TFUNCTION) {
+            lua_pop(L_, 1);
             return HookResult{ .success = false,
                                .error = "xpkg_main not found in script" };
         }
 
         int nargs = static_cast<int>(ctx.args.size());
         for (auto& arg : ctx.args) {
-            lua::pushstring(L_, arg.c_str());
+            lua_pushstring(L_, arg.c_str());
         }
 
         detail::begin_notices(L_);
         HookResult result;
-        if (lua::pcall(L_, nargs, 0, 0) == lua::OK) {
+        if (lua_pcall(L_, nargs, 0, 0) == LUA_OK) {
             result.success = true;
         } else {
             result.success = false;
-            result.error = lua::tostring(L_, -1);
-            lua::pop(L_, 1);
+            result.error = lua_tostring(L_, -1);
+            lua_pop(L_, 1);
         }
         result.notices = detail::collect_notices(L_);
         result.call_failures = detail::collect_call_failures(L_);
@@ -1698,37 +1698,37 @@ public:
         }
         std::string script = std::string("local log = _LIBXPKG_MODULES and _LIBXPKG_MODULES['log']; ")
             + "if log and log.set_level then log.set_level('" + std::string(level) + "') end";
-        if (lua::L_loadstring(L_, script.c_str()) == lua::OK) {
-            lua::pcall(L_, 0, 0, 0);
+        if (luaL_loadstring(L_, script.c_str()) == LUA_OK) {
+            lua_pcall(L_, 0, 0, 0);
         } else {
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         }
     }
 
     std::vector<InstallRequest> install_requests() {
         if (boundary_) return boundaryResponse_.install_requests;
         std::vector<InstallRequest> reqs;
-        lua::getglobal(L_, "_INSTALL_REQUESTS");
-        if (lua::type(L_, -1) != lua::TTABLE) {
-            lua::pop(L_, 1);
+        lua_getglobal(L_, "_INSTALL_REQUESTS");
+        if (lua_type(L_, -1) != LUA_TTABLE) {
+            lua_pop(L_, 1);
             return reqs;
         }
-        int len = (int)lua::rawlen(L_, -1);
+        int len = (int)lua_rawlen(L_, -1);
         for (int i = 1; i <= len; ++i) {
-            lua::rawgeti(L_, -1, i);
-            if (lua::type(L_, -1) == lua::TTABLE) {
+            lua_rawgeti(L_, -1, i);
+            if (lua_type(L_, -1) == LUA_TTABLE) {
                 InstallRequest req;
-                lua::getfield(L_, -1, "op");
-                if (lua::type(L_, -1) == lua::TSTRING) req.op = lua::tostring(L_, -1);
-                lua::pop(L_, 1);
-                lua::getfield(L_, -1, "target");
-                if (lua::type(L_, -1) == lua::TSTRING) req.target = lua::tostring(L_, -1);
-                lua::pop(L_, 1);
+                lua_getfield(L_, -1, "op");
+                if (lua_type(L_, -1) == LUA_TSTRING) req.op = lua_tostring(L_, -1);
+                lua_pop(L_, 1);
+                lua_getfield(L_, -1, "target");
+                if (lua_type(L_, -1) == LUA_TSTRING) req.target = lua_tostring(L_, -1);
+                lua_pop(L_, 1);
                 reqs.push_back(std::move(req));
             }
-            lua::pop(L_, 1);
+            lua_pop(L_, 1);
         }
-        lua::pop(L_, 1);
+        lua_pop(L_, 1);
         return reqs;
     }
 };
@@ -1758,24 +1758,24 @@ create_executor(const fs::path& pkg_path, const ReadTarget& target = {}) {
     }
     const bool spec3 = spec && *spec == 3;
 
-    lua::State* L = lua::L_newstate();
+    lua_State* L = luaL_newstate();
     if (!L) return std::unexpected("failed to create lua state");
 
-    lua::L_openlibs(L);
+    luaL_openlibs(L);
 
     std::string err;
     if (!detail::load_stdlib(L, err)) {
-        lua::close(L);
+        lua_close(L);
         return std::unexpected(err);
     }
 
     // What the recipe is read for, as the loader states it; each hook replaces
     // _RUNTIME with its whole context.
     if (!target.platform.empty() || !target.arch.empty()) {
-        lua::newtable(L);
+        lua_newtable(L);
         detail::set_string_field(L, "platform", target.platform);
         detail::set_string_field(L, "arch", target.arch);
-        lua::setglobal(L, "_RUNTIME");
+        lua_setglobal(L, "_RUNTIME");
     }
 
     // Derive pkgindex root from pkg_path for top-level import("xim.pkgindex.*").
@@ -1792,8 +1792,8 @@ create_executor(const fs::path& pkg_path, const ReadTarget& target = {}) {
             ec.clear();
         }
         if (!pkgindex.empty() && fs::is_directory(pkgindex / "libs", ec)) {
-            lua::pushstring(L, pkgindex.string().c_str());
-            lua::setglobal(L, "_PKGINDEX_DIR");
+            lua_pushstring(L, pkgindex.string().c_str());
+            lua_setglobal(L, "_PKGINDEX_DIR");
         }
     }
 

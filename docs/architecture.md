@@ -38,7 +38,7 @@ graph TD
     end
 
     subgraph externalLayer [外部依赖]
-        LUA["mcpplibs.capi.lua<br/>(lua 绑定)"]
+        LUA["mcpplibs.mwrap.lua<br/>(Lua 的 mwrap 模块)"]
     end
 
     X --> M

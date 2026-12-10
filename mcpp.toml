@@ -10,7 +10,7 @@ repo        = "https://github.com/openxlings/libxpkg"
 kind = "lib"
 
 [dependencies]
-"mcpplibs.capi.lua" = "0.0.3"
+mcpplibs.mwrap.lua = "5.4.7.1"
 
 [dev-dependencies]
 gtest = "1.15.2"

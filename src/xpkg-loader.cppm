@@ -4,10 +4,10 @@ export module mcpplibs.xpkg.loader;
 import mcpplibs.xpkg;
 import mcpplibs.xpkg.shell;
 import mcpplibs.xpkg.lua_stdlib;
-import mcpplibs.capi.lua;
+import mcpplibs.mwrap.lua;
 import std;
 
-namespace lua = mcpplibs::capi::lua;
+using namespace mcpplibs::mwrap::lua::macros;
 namespace fs  = std::filesystem;
 
 export namespace mcpplibs::xpkg {
@@ -87,14 +87,14 @@ build_index_impl(const fs::path& repo_dir, const std::string& defaultNamespace,
 // table of a recipe of spec "1" or "2" runs none of its hooks and needs none
 // of the executor's modules.
 void register_loader_sandbox(
-    lua::State* L,
+    lua_State* L,
     std::string_view platform,
     std::string_view arch) {
-    lua::pushstring(L, std::string(platform).c_str());
-    lua::setglobal(L, "__xpkg_platform__");
-    lua::pushstring(L, std::string(arch).c_str());
-    lua::setglobal(L, "__xpkg_arch__");
-    lua::L_dostring(L,
+    lua_pushstring(L, std::string(platform).c_str());
+    lua_setglobal(L, "__xpkg_platform__");
+    lua_pushstring(L, std::string(arch).c_str());
+    lua_setglobal(L, "__xpkg_arch__");
+    luaL_dostring(L,
         // no-op import: returns a deep proxy and binds it to the global of the
         // module's last name, as the executor's import does
         // The proxy returns '' for string operations and nested proxies for
@@ -196,78 +196,78 @@ void register_loader_sandbox(
     );
 }
 
-std::unordered_map<std::string, std::string> get_str_map(lua::State* L, int idx, const char* key) {
+std::unordered_map<std::string, std::string> get_str_map(lua_State* L, int idx, const char* key) {
     std::unordered_map<std::string, std::string> result;
-    lua::getfield(L, idx, key);
-    if (lua::type(L, -1) == lua::TTABLE) {
-        lua::pushnil(L);
-        while (lua::next(L, -2)) {
-            if (lua::type(L, -2) == lua::TSTRING && lua::type(L, -1) == lua::TSTRING)
-                result[lua::tostring(L, -2)] = lua::tostring(L, -1);
-            lua::pop(L, 1);
+    lua_getfield(L, idx, key);
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TSTRING)
+                result[lua_tostring(L, -2)] = lua_tostring(L, -1);
+            lua_pop(L, 1);
         }
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return result;
 }
 
-std::string get_str(lua::State* L, int idx, const char* key) {
-    lua::getfield(L, idx, key);
+std::string get_str(lua_State* L, int idx, const char* key) {
+    lua_getfield(L, idx, key);
     std::string r;
-    if (lua::type(L, -1) == lua::TSTRING)
-        r = lua::tostring(L, -1);
-    lua::pop(L, 1);
+    if (lua_type(L, -1) == LUA_TSTRING)
+        r = lua_tostring(L, -1);
+    lua_pop(L, 1);
     return r;
 }
 
-bool get_bool(lua::State* L, int idx, const char* key) {
-    lua::getfield(L, idx, key);
-    bool r = lua::toboolean(L, -1);
-    lua::pop(L, 1);
+bool get_bool(lua_State* L, int idx, const char* key) {
+    lua_getfield(L, idx, key);
+    bool r = lua_toboolean(L, -1);
+    lua_pop(L, 1);
     return r;
 }
 
 // A non-negative integer field, or 0. Lenient like the readers above: a
 // malformed value reads as absent. The index's own CI rejects it.
-int get_nonneg_int(lua::State* L, int idx, const char* key) {
-    lua::getfield(L, idx, key);
+int get_nonneg_int(lua_State* L, int idx, const char* key) {
+    lua_getfield(L, idx, key);
     int r = 0;
-    if (lua::isinteger(L, -1)) {
-        auto v = lua::tointeger(L, -1);
+    if (lua_isinteger(L, -1)) {
+        auto v = lua_tointeger(L, -1);
         if (v >= 0 && v <= std::numeric_limits<int>::max())
             r = static_cast<int>(v);
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return r;
 }
 
 // `strip`: a whole number of path components, 0..64. -1 when absent; -2 when
 // present and not such a number (the caller words the warning).
-int get_strip(lua::State* L, int idx) {
-    lua::getfield(L, idx, "strip");
+int get_strip(lua_State* L, int idx) {
+    lua_getfield(L, idx, "strip");
     int r = -1;
-    if (lua::isinteger(L, -1)) {
-        const auto v = lua::tointeger(L, -1);
+    if (lua_isinteger(L, -1)) {
+        const auto v = lua_tointeger(L, -1);
         r = (v >= 0 && v <= 64) ? static_cast<int>(v) : -2;
-    } else if (lua::type(L, -1) != lua::TNIL) {
+    } else if (lua_type(L, -1) != LUA_TNIL) {
         r = -2;
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return r;
 }
 
-std::vector<std::string> get_str_array(lua::State* L, int idx, const char* key) {
+std::vector<std::string> get_str_array(lua_State* L, int idx, const char* key) {
     std::vector<std::string> result;
-    lua::getfield(L, idx, key);
-    if (lua::type(L, -1) == lua::TTABLE) {
-        lua::pushnil(L);
-        while (lua::next(L, -2)) {
-            if (lua::type(L, -1) == lua::TSTRING)
-                result.push_back(lua::tostring(L, -1));
-            lua::pop(L, 1);
+    lua_getfield(L, idx, key);
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -1) == LUA_TSTRING)
+                result.push_back(lua_tostring(L, -1));
+            lua_pop(L, 1);
         }
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return result;
 }
 
@@ -305,29 +305,29 @@ void json_quote(std::string& out, std::string_view s) {
     out += '"';
 }
 
-std::string lua_string_at(lua::State* L, int idx) {
-    unsigned long long len = 0;
-    const char* p = lua::tolstring(L, idx, &len);
+std::string lua_string_at(lua_State* L, int idx) {
+    std::size_t len = 0;
+    const char* p = lua_tolstring(L, idx, &len);
     return p ? std::string(p, static_cast<std::size_t>(len)) : std::string{};
 }
 
 // Appends the value at `idx` as JSON; false (and a warning) when it is dropped.
-bool lua_to_json(lua::State* L, int idx, std::string& out, const std::string& where,
+bool lua_to_json(lua_State* L, int idx, std::string& out, const std::string& where,
                  std::vector<std::string>& warnings, int depth) {
-    idx = lua::absindex(L, idx);
-    switch (lua::type(L, idx)) {
-        case lua::TSTRING:
+    idx = lua_absindex(L, idx);
+    switch (lua_type(L, idx)) {
+        case LUA_TSTRING:
             json_quote(out, lua_string_at(L, idx));
             return true;
-        case lua::TBOOLEAN:
-            out += lua::toboolean(L, idx) ? "true" : "false";
+        case LUA_TBOOLEAN:
+            out += lua_toboolean(L, idx) ? "true" : "false";
             return true;
-        case lua::TNUMBER: {
-            if (lua::isinteger(L, idx)) {
-                out += std::to_string(lua::tointeger(L, idx));
+        case LUA_TNUMBER: {
+            if (lua_isinteger(L, idx)) {
+                out += std::to_string(lua_tointeger(L, idx));
                 return true;
             }
-            const double v = lua::tonumber(L, idx);
+            const double v = lua_tonumber(L, idx);
             if (!std::isfinite(v)) {
                 warnings.push_back(where + ": a number that is not finite, dropped");
                 return false;
@@ -335,7 +335,7 @@ bool lua_to_json(lua::State* L, int idx, std::string& out, const std::string& wh
             out += std::format("{}", v);
             return true;
         }
-        case lua::TTABLE: break;
+        case LUA_TTABLE: break;
         default:
             warnings.push_back(where + ": a value of a type JSON cannot carry, dropped");
             return false;
@@ -347,42 +347,42 @@ bool lua_to_json(lua::State* L, int idx, std::string& out, const std::string& wh
     // Count the keys; the table is an array when they are exactly 1..n.
     std::size_t keys = 0;
     bool allStrings = true;
-    lua::pushnil(L);
-    while (lua::next(L, idx)) {
+    lua_pushnil(L);
+    while (lua_next(L, idx)) {
         ++keys;
-        if (lua::type(L, -2) != lua::TSTRING) allStrings = false;
-        lua::pop(L, 1);
+        if (lua_type(L, -2) != LUA_TSTRING) allStrings = false;
+        lua_pop(L, 1);
     }
-    const auto n = static_cast<std::size_t>(lua::rawlen(L, idx));
+    const auto n = static_cast<std::size_t>(lua_rawlen(L, idx));
     if (keys == 0 || (n == keys && !allStrings)) {
         out += '[';
         bool first = true;
         for (std::size_t i = 1; i <= n; ++i) {
-            lua::rawgeti(L, idx, static_cast<lua::Integer>(i));
+            lua_rawgeti(L, idx, static_cast<lua_Integer>(i));
             std::string item;
             if (lua_to_json(L, -1, item, where + "[" + std::to_string(i) + "]", warnings, depth + 1)) {
                 if (!first) out += ',';
                 out += item;
                 first = false;
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
         out += ']';
         return true;
     }
     std::vector<std::string> names;
-    lua::pushnil(L);
-    while (lua::next(L, idx)) {
-        if (lua::type(L, -2) == lua::TSTRING) names.push_back(lua_string_at(L, -2));
+    lua_pushnil(L);
+    while (lua_next(L, idx)) {
+        if (lua_type(L, -2) == LUA_TSTRING) names.push_back(lua_string_at(L, -2));
         else warnings.push_back(where + ": a key that is not a string, dropped");
-        lua::pop(L, 1);
+        lua_pop(L, 1);
     }
     std::ranges::sort(names);
     out += '{';
     bool first = true;
     for (const auto& name : names) {
-        lua::pushstring(L, name.c_str());
-        lua::rawget(L, idx);
+        lua_pushstring(L, name.c_str());
+        lua_rawget(L, idx);
         std::string item;
         if (lua_to_json(L, -1, item, where + "." + name, warnings, depth + 1)) {
             if (!first) out += ',';
@@ -391,18 +391,18 @@ bool lua_to_json(lua::State* L, int idx, std::string& out, const std::string& wh
             out += item;
             first = false;
         }
-        lua::pop(L, 1);
+        lua_pop(L, 1);
     }
     out += '}';
     return true;
 }
 
 // The package's `extensions` as JSON text of an object, or "" when it has none.
-std::string get_extensions(lua::State* L, int idx, std::vector<std::string>& warnings) {
-    lua::getfield(L, idx, "extensions");
+std::string get_extensions(lua_State* L, int idx, std::vector<std::string>& warnings) {
+    lua_getfield(L, idx, "extensions");
     std::string out;
-    const int type = lua::type(L, -1);
-    if (type == lua::TTABLE) {
+    const int type = lua_type(L, -1);
+    if (type == LUA_TTABLE) {
         std::vector<std::string> notes;
         std::string text;
         lua_to_json(L, -1, text, "extensions", notes, 0);
@@ -415,10 +415,10 @@ std::string get_extensions(lua::State* L, int idx, std::vector<std::string>& war
             for (auto& note : notes) warnings.push_back(std::move(note));
             out = text == "[]" ? std::string{} : std::move(text);
         }
-    } else if (type != lua::TNIL) {
+    } else if (type != LUA_TNIL) {
         warnings.push_back("extensions: not a table, dropped");
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return out;
 }
 
@@ -438,52 +438,52 @@ bool is_absolute_host_path(std::string_view p) {
 }
 
 std::unordered_map<std::string, std::vector<std::string>>
-get_host_facts(lua::State* L, int idx, std::vector<std::string>& warnings) {
+get_host_facts(lua_State* L, int idx, std::vector<std::string>& warnings) {
     std::unordered_map<std::string, std::vector<std::string>> facts;
-    lua::getfield(L, idx, "host_facts");
-    const int type = lua::type(L, -1);
-    if (type != lua::TTABLE) {
-        if (type != lua::TNIL) warnings.push_back("host_facts: not a table, dropped");
-        lua::pop(L, 1);
+    lua_getfield(L, idx, "host_facts");
+    const int type = lua_type(L, -1);
+    if (type != LUA_TTABLE) {
+        if (type != LUA_TNIL) warnings.push_back("host_facts: not a table, dropped");
+        lua_pop(L, 1);
         return facts;
     }
-    if (lua::rawlen(L, -1) > 0) {
+    if (lua_rawlen(L, -1) > 0) {
         warnings.push_back("host_facts: a list, not a table of platforms, dropped");
-        lua::pop(L, 1);
+        lua_pop(L, 1);
         return facts;
     }
-    lua::pushnil(L);
-    while (lua::next(L, -2)) {
-        if (lua::type(L, -2) != lua::TSTRING) {
+    lua_pushnil(L);
+    while (lua_next(L, -2)) {
+        if (lua_type(L, -2) != LUA_TSTRING) {
             warnings.push_back("host_facts: a key that is not a platform name, dropped");
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             continue;
         }
-        const std::string platform = lua::tostring(L, -2);
+        const std::string platform = lua_tostring(L, -2);
         const std::string where = "host_facts." + platform;
-        if (lua::type(L, -1) != lua::TTABLE) {
+        if (lua_type(L, -1) != LUA_TTABLE) {
             warnings.push_back(where + ": not a list of paths, dropped");
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             continue;
         }
         auto& paths = facts[platform];
-        const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-        for (lua::Integer i = 1; i <= count; ++i) {
-            lua::rawgeti(L, -1, i);
+        const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+        for (lua_Integer i = 1; i <= count; ++i) {
+            lua_rawgeti(L, -1, i);
             const std::string at = where + "[" + std::to_string(i) + "]";
-            if (lua::type(L, -1) != lua::TSTRING) {
+            if (lua_type(L, -1) != LUA_TSTRING) {
                 warnings.push_back(at + ": not a string, dropped");
-            } else if (std::string path = lua::tostring(L, -1); !is_absolute_host_path(path)) {
+            } else if (std::string path = lua_tostring(L, -1); !is_absolute_host_path(path)) {
                 warnings.push_back(at + ": not an absolute path, dropped");
             } else if (std::ranges::find(paths, path) == paths.end()) {
                 paths.push_back(std::move(path));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
         if (paths.empty()) facts.erase(platform);
-        lua::pop(L, 1);
+        lua_pop(L, 1);
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return facts;
 }
 
@@ -513,52 +513,52 @@ bool placeholders_allowed(std::string_view word, std::span<const std::string_vie
 }
 
 std::map<std::string, CommandTemplate>
-get_command_templates(lua::State* L, int idx, const char* field,
+get_command_templates(lua_State* L, int idx, const char* field,
                       std::span<const std::string_view> allowed,
                       const std::vector<std::string>& programs,
                       std::vector<std::string>& warnings) {
     std::map<std::string, CommandTemplate> out;
     const std::string table = field;
-    lua::getfield(L, idx, field);
-    const int type = lua::type(L, -1);
-    if (type != lua::TTABLE) {
-        if (type != lua::TNIL) warnings.push_back(table + ": not a table, dropped");
-        lua::pop(L, 1);
+    lua_getfield(L, idx, field);
+    const int type = lua_type(L, -1);
+    if (type != LUA_TTABLE) {
+        if (type != LUA_TNIL) warnings.push_back(table + ": not a table, dropped");
+        lua_pop(L, 1);
         return out;
     }
-    lua::pushnil(L);
-    while (lua::next(L, -2)) {
-        if (lua::type(L, -2) != lua::TSTRING) {
+    lua_pushnil(L);
+    while (lua_next(L, -2)) {
+        if (lua_type(L, -2) != LUA_TSTRING) {
             warnings.push_back(table + ": a key that is not a name, dropped");
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             continue;
         }
-        const std::string key = lua::tostring(L, -2);
+        const std::string key = lua_tostring(L, -2);
         const std::string where = table + "." + key;
         if (!is_format_name(key) || (table == "runs" && key == "native")) {
             warnings.push_back(where + ": not a name this table takes, dropped");
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             continue;
         }
-        if (lua::type(L, -1) != lua::TTABLE) {
+        if (lua_type(L, -1) != LUA_TTABLE) {
             warnings.push_back(where + ": not a table { program, command }, dropped");
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             continue;
         }
         CommandTemplate t;
-        lua::getfield(L, -1, "program");
-        if (lua::type(L, -1) == lua::TSTRING) t.program = lua::tostring(L, -1);
-        lua::pop(L, 1);
+        lua_getfield(L, -1, "program");
+        if (lua_type(L, -1) == LUA_TSTRING) t.program = lua_tostring(L, -1);
+        lua_pop(L, 1);
         bool ok = !t.program.empty() && std::ranges::find(programs, t.program) != programs.end();
         if (!ok) warnings.push_back(where + ".program: not one of package.programs, dropped");
-        lua::getfield(L, -1, "command");
-        if (ok && lua::type(L, -1) == lua::TTABLE) {
-            const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= count; ++i) {
-                lua::rawgeti(L, -1, i);
-                if (lua::type(L, -1) != lua::TSTRING) ok = false;
-                else t.command.emplace_back(lua::tostring(L, -1));
-                lua::pop(L, 1);
+        lua_getfield(L, -1, "command");
+        if (ok && lua_type(L, -1) == LUA_TTABLE) {
+            const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= count; ++i) {
+                lua_rawgeti(L, -1, i);
+                if (lua_type(L, -1) != LUA_TSTRING) ok = false;
+                else t.command.emplace_back(lua_tostring(L, -1));
+                lua_pop(L, 1);
             }
             if (!ok) warnings.push_back(where + ".command: a word that is not a string, dropped");
             else if (t.command.empty()) { ok = false; warnings.push_back(where + ".command: empty, dropped"); }
@@ -570,11 +570,11 @@ get_command_templates(lua::State* L, int idx, const char* field,
             ok = false;
             warnings.push_back(where + ".command: not a list of words, dropped");
         }
-        lua::pop(L, 1);
+        lua_pop(L, 1);
         if (ok) out.emplace(key, std::move(t));
-        lua::pop(L, 1);
+        lua_pop(L, 1);
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return out;
 }
 
@@ -630,16 +630,16 @@ void resolve_inheritance(PlatformMatrix& xpm) {
 
 // Parse xpm platform matrix from the package table at idx; what it drops is
 // added to `warnings`.
-PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& warnings) {
+PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& warnings) {
     PlatformMatrix xpm;
-    lua::getfield(L, pkg_idx, "xpm");
-    if (lua::type(L, -1) != lua::TTABLE) {
-        lua::pop(L, 1);
+    lua_getfield(L, pkg_idx, "xpm");
+    if (lua_type(L, -1) != LUA_TTABLE) {
+        lua_pop(L, 1);
         return xpm;
     }
 
     // Iterate platforms
-    int xpm_idx = lua::gettop(L);
+    int xpm_idx = lua_gettop(L);
 
     // `source` is additive metadata: it supplies a default resource origin
     // without changing the existing platform/version matrix.
@@ -653,16 +653,16 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
             xpm.source = xpm.source_mirrors.begin()->second;
     }
 
-    lua::pushnil(L);
-    while (lua::next(L, xpm_idx)) {
+    lua_pushnil(L);
+    while (lua_next(L, xpm_idx)) {
         // key = platform name (at -2), value = version table (at -1)
         std::string platform;
-        if (lua::type(L, -2) == lua::TSTRING)
-            platform = lua::tostring(L, -2);
+        if (lua_type(L, -2) == LUA_TSTRING)
+            platform = lua_tostring(L, -2);
 
         if (!platform.empty() && platform != "source"
-                && lua::type(L, -1) == lua::TTABLE) {
-            int plat_idx = lua::gettop(L);
+                && lua_type(L, -1) == LUA_TTABLE) {
+            int plat_idx = lua_gettop(L);
 
             if (const int strip = get_strip(L, plat_idx); strip >= 0) {
                 xpm.platform_strip[platform] = strip;
@@ -700,20 +700,20 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
             // so legacy consumers reading `deps` keep working.
             auto parse_string_array = [&](int idx) -> std::vector<std::string> {
                 std::vector<std::string> out;
-                if (lua::type(L, idx) != lua::TTABLE) return out;
-                int len = static_cast<int>(lua::rawlen(L, idx));
+                if (lua_type(L, idx) != LUA_TTABLE) return out;
+                int len = static_cast<int>(lua_rawlen(L, idx));
                 for (int i = 1; i <= len; ++i) {
-                    lua::rawgeti(L, idx, i);
-                    if (lua::type(L, -1) == lua::TSTRING)
-                        out.push_back(lua::tostring(L, -1));
-                    lua::pop(L, 1);
+                    lua_rawgeti(L, idx, i);
+                    if (lua_type(L, -1) == LUA_TSTRING)
+                        out.push_back(lua_tostring(L, -1));
+                    lua_pop(L, 1);
                 }
                 return out;
             };
 
-            lua::getfield(L, plat_idx, "deps");
-            if (lua::type(L, -1) == lua::TTABLE) {
-                int deps_idx = lua::gettop(L);
+            lua_getfield(L, plat_idx, "deps");
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                int deps_idx = lua_gettop(L);
                 // Three shapes, and the third one used to be silently wrong.
                 //
                 //   deps = { "a", "b" }                    array   → both
@@ -735,17 +735,17 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
                 // into runtime (which is what a list beside `build = {...}`
                 // can only mean). Array-only keeps the legacy fan-out
                 // untouched -- every existing recipe is that shape.
-                int len = static_cast<int>(lua::rawlen(L, deps_idx));
+                int len = static_cast<int>(lua_rawlen(L, deps_idx));
 
-                lua::getfield(L, deps_idx, "runtime");
-                bool has_runtime_key = lua::type(L, -1) == lua::TTABLE;
-                auto rt_key = parse_string_array(lua::gettop(L));
-                lua::pop(L, 1);
+                lua_getfield(L, deps_idx, "runtime");
+                bool has_runtime_key = lua_type(L, -1) == LUA_TTABLE;
+                auto rt_key = parse_string_array(lua_gettop(L));
+                lua_pop(L, 1);
 
-                lua::getfield(L, deps_idx, "build");
-                bool has_build_key = lua::type(L, -1) == lua::TTABLE;
-                auto bd = parse_string_array(lua::gettop(L));
-                lua::pop(L, 1);
+                lua_getfield(L, deps_idx, "build");
+                bool has_build_key = lua_type(L, -1) == LUA_TTABLE;
+                auto bd = parse_string_array(lua_gettop(L));
+                lua_pop(L, 1);
 
                 bool split = has_runtime_key || has_build_key;
 
@@ -777,23 +777,23 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
                     xpm.deps[platform] = std::move(uni);
                 }
             }
-            lua::pop(L, 1);  // pop deps field
+            lua_pop(L, 1);  // pop deps field
 
             // Inheritance: `inherits = "linux"`, or the V1 spelling
             // `macosx = { ref = "linux" }` (xpackage V1 spec, "platform
             // reference"). A platform-level `ref` names a platform, never a
             // version; before 0.0.64 it became a version named "ref" whose
             // url was "linux" (luban-fonts on macOS and Windows, 2026-10-16).
-            lua::getfield(L, plat_idx, "inherits");
-            if (lua::type(L, -1) == lua::TSTRING) {
-                xpm.inherits[platform] = lua::tostring(L, -1);
+            lua_getfield(L, plat_idx, "inherits");
+            if (lua_type(L, -1) == LUA_TSTRING) {
+                xpm.inherits[platform] = lua_tostring(L, -1);
             }
-            lua::pop(L, 1);  // pop inherits field
+            lua_pop(L, 1);  // pop inherits field
             if (!xpm.inherits.contains(platform)) {
-                lua::getfield(L, plat_idx, "ref");
-                if (lua::type(L, -1) == lua::TSTRING)
-                    xpm.inherits[platform] = lua::tostring(L, -1);
-                lua::pop(L, 1);  // pop ref field
+                lua_getfield(L, plat_idx, "ref");
+                if (lua_type(L, -1) == LUA_TSTRING)
+                    xpm.inherits[platform] = lua_tostring(L, -1);
+                lua_pop(L, 1);  // pop ref field
             }
 
             // Parse exports block. Schema (all sub-fields optional):
@@ -807,44 +807,44 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
             //   }
             // Absence of `exports` (or any sub-field) means "use the default
             // convention" — no export declared, predicate falls through.
-            lua::getfield(L, plat_idx, "exports");
-            if (lua::type(L, -1) == lua::TTABLE) {
-                int exports_idx = lua::gettop(L);
+            lua_getfield(L, plat_idx, "exports");
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                int exports_idx = lua_gettop(L);
                 ExportsBlock block;
 
-                lua::getfield(L, exports_idx, "runtime");
-                if (lua::type(L, -1) == lua::TTABLE) {
-                    int rt_idx = lua::gettop(L);
-                    lua::getfield(L, rt_idx, "loader");
-                    if (lua::type(L, -1) == lua::TSTRING)
-                        block.runtime.loader = lua::tostring(L, -1);
-                    lua::pop(L, 1);
+                lua_getfield(L, exports_idx, "runtime");
+                if (lua_type(L, -1) == LUA_TTABLE) {
+                    int rt_idx = lua_gettop(L);
+                    lua_getfield(L, rt_idx, "loader");
+                    if (lua_type(L, -1) == LUA_TSTRING)
+                        block.runtime.loader = lua_tostring(L, -1);
+                    lua_pop(L, 1);
 
-                    lua::getfield(L, rt_idx, "libdirs");
-                    if (lua::type(L, -1) == lua::TTABLE) {
-                        block.runtime.libdirs = parse_string_array(lua::gettop(L));
+                    lua_getfield(L, rt_idx, "libdirs");
+                    if (lua_type(L, -1) == LUA_TTABLE) {
+                        block.runtime.libdirs = parse_string_array(lua_gettop(L));
                         block.runtime.libdirs_declared = true;
                     }
-                    lua::pop(L, 1);
+                    lua_pop(L, 1);
 
-                    lua::getfield(L, rt_idx, "abi");
-                    if (lua::type(L, -1) == lua::TSTRING)
-                        block.runtime.abi = lua::tostring(L, -1);
-                    lua::pop(L, 1);
+                    lua_getfield(L, rt_idx, "abi");
+                    if (lua_type(L, -1) == LUA_TSTRING)
+                        block.runtime.abi = lua_tostring(L, -1);
+                    lua_pop(L, 1);
                 }
-                lua::pop(L, 1);  // pop runtime sub-table
+                lua_pop(L, 1);  // pop runtime sub-table
 
                 xpm.exports[platform] = std::move(block);
             }
-            lua::pop(L, 1);  // pop exports field
+            lua_pop(L, 1);  // pop exports field
 
             // Iterate version entries
-            lua::pushnil(L);
-            while (lua::next(L, plat_idx)) {
+            lua_pushnil(L);
+            while (lua_next(L, plat_idx)) {
                 // key = version string (at -2), value = resource (at -1)
                 std::string version;
-                if (lua::type(L, -2) == lua::TSTRING)
-                    version = lua::tostring(L, -2);
+                if (lua_type(L, -2) == LUA_TSTRING)
+                    version = lua_tostring(L, -2);
 
                 // Skip non-version keys. `exports` is a platform-level table
                 // (parsed above) that would otherwise leak in as a bogus
@@ -854,8 +854,8 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
                         && version != "exports" && version != "source"
                         && version != "strip") {
                     PlatformResource res;
-                    if (lua::type(L, -1) == lua::TTABLE) {
-                        int res_idx = lua::gettop(L);
+                    if (lua_type(L, -1) == LUA_TTABLE) {
+                        int res_idx = lua_gettop(L);
                         res.url    = get_str(L, res_idx, "url");
                         if (res.url.empty()) {
                             res.mirrors = get_str_map(L, res_idx, "url");
@@ -906,13 +906,13 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
                         // template/res markers, but has arch-named subtables.
                         if (res.url.empty() && res.ref.empty() && res.sha256.empty()
                                 && res.sha256_by_arch.empty() && !res.is_res) {
-                            lua::pushnil(L);
-                            while (lua::next(L, res_idx)) {
-                                if (lua::type(L, -2) == lua::TSTRING
-                                        && lua::type(L, -1) == lua::TTABLE) {
-                                    std::string canon = normalize_arch(lua::tostring(L, -2));
+                            lua_pushnil(L);
+                            while (lua_next(L, res_idx)) {
+                                if (lua_type(L, -2) == LUA_TSTRING
+                                        && lua_type(L, -1) == LUA_TTABLE) {
+                                    std::string canon = normalize_arch(lua_tostring(L, -2));
                                     if (find_arch(canon) != nullptr) {
-                                        int arch_idx = lua::gettop(L);
+                                        int arch_idx = lua_gettop(L);
                                         ArchResource ar;
                                         ar.url = get_str(L, arch_idx, "url");
                                         if (ar.url.empty()) {
@@ -927,22 +927,22 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
                                         res.archs[canon] = std::move(ar);
                                     }
                                 }
-                                lua::pop(L, 1);  // pop value, keep key for next()
+                                lua_pop(L, 1);  // pop value, keep key for next()
                             }
                         }
-                    } else if (lua::type(L, -1) == lua::TSTRING) {
+                    } else if (lua_type(L, -1) == LUA_TSTRING) {
                         // e.g. "XLINGS_RES" — treat as url placeholder
-                        res.url = lua::tostring(L, -1);
+                        res.url = lua_tostring(L, -1);
                     }
                     xpm.entries[platform][version] = std::move(res);
                 }
-                lua::pop(L, 1);  // pop value, keep key for next()
+                lua_pop(L, 1);  // pop value, keep key for next()
             }
         }
-        lua::pop(L, 1);  // pop platform value, keep platform key for next()
+        lua_pop(L, 1);  // pop platform value, keep platform key for next()
     }
 
-    lua::pop(L, 1);  // pop xpm table
+    lua_pop(L, 1);  // pop xpm table
     resolve_inheritance(xpm);
     return xpm;
 }
@@ -950,16 +950,16 @@ PlatformMatrix parse_xpm(lua::State* L, int pkg_idx, std::vector<std::string>& w
 // Register a build sandbox: provides real filesystem operations needed by
 // pkgindex-build.lua scripts (os.scriptdir, os.files, os.cd, os.execv,
 // io.readfile, io.writefile, path.join, path.basename, cprint).
-void register_build_sandbox(lua::State* L, const fs::path& script_dir) {
+void register_build_sandbox(lua_State* L, const fs::path& script_dir) {
     // Set os.scriptdir to return the actual script directory
-    lua::pushstring(L, script_dir.string().c_str());
-    lua::setglobal(L, "__xpkg_scriptdir__");
-    lua::L_dostring(L,
+    lua_pushstring(L, script_dir.string().c_str());
+    lua_setglobal(L, "__xpkg_scriptdir__");
+    luaL_dostring(L,
         "os.scriptdir = function() return __xpkg_scriptdir__ end\n"
     );
 
     // Real path module
-    lua::L_dostring(L,
+    luaL_dostring(L,
         "path = path or {}\n"
         "path.join = function(...)\n"
         "  local parts = {}\n"
@@ -979,18 +979,18 @@ void register_build_sandbox(lua::State* L, const fs::path& script_dir) {
     );
 
     // Register C++ implementations of os.files / os.isdir on the os table
-    lua::getglobal(L, "os");
+    lua_getglobal(L, "os");
 
     // os.execute: the one way a command line reaches the shell (libxpkg#52),
     // in place of the C library's system().
-    lua::pushcfunction(L, shell::lua_execute);
-    lua::setfield(L, -2, "execute");
+    lua_pushcfunction(L, shell::lua_execute);
+    lua_setfield(L, -2, "execute");
 
     // os.files(pattern) -> table of file paths (recursive)
     // Implemented in C++ via std::filesystem — fully cross-platform.
-    lua::pushcfunction(L, [](lua::State* L) -> int {
-        const char* pat = lua::tostring(L, 1);
-        lua::newtable(L);
+    lua_pushcfunction(L, [](lua_State* L) -> int {
+        const char* pat = lua_tostring(L, 1);
+        lua_newtable(L);
         if (!pat) return 1;
 
         std::string pattern(pat);
@@ -1021,35 +1021,35 @@ void register_build_sandbox(lua::State* L, const fs::path& script_dir) {
             auto& p = entry.path();
             if (!extFilter.empty() && p.extension().string() != extFilter) continue;
             // Use generic_string() for consistent '/' separators across platforms
-            lua::pushstring(L, p.generic_string().c_str());
-            lua::rawseti(L, -2, idx++);
+            lua_pushstring(L, p.generic_string().c_str());
+            lua_rawseti(L, -2, idx++);
         }
         return 1;
     });
-    lua::setfield(L, -2, "files");
+    lua_setfield(L, -2, "files");
 
     // os.isdir(path) -> bool
-    lua::pushcfunction(L, [](lua::State* L) -> int {
-        const char* p = lua::tostring(L, 1);
-        if (!p) { lua::pushboolean(L, 0); return 1; }
+    lua_pushcfunction(L, [](lua_State* L) -> int {
+        const char* p = lua_tostring(L, 1);
+        if (!p) { lua_pushboolean(L, 0); return 1; }
         std::error_code ec;
-        lua::pushboolean(L, fs::is_directory(fs::path(p), ec) ? 1 : 0);
+        lua_pushboolean(L, fs::is_directory(fs::path(p), ec) ? 1 : 0);
         return 1;
     });
-    lua::setfield(L, -2, "isdir");
+    lua_setfield(L, -2, "isdir");
 
-    lua::pop(L, 1);  // pop os table
+    lua_pop(L, 1);  // pop os table
 
     // os.cd and os.execv are no-ops in the build sandbox.
     // Git reset (clean + checkout) is handled by C++ in run_pkgindex_build()
     // BEFORE the Lua script runs, so the script only needs to do file I/O.
-    lua::L_dostring(L,
+    luaL_dostring(L,
         "os.cd = function(dir) end\n"
         "os.execv = function(cmd, args) end\n"
     );
 
     // Real io.readfile / io.writefile
-    lua::L_dostring(L,
+    luaL_dostring(L,
         "io.readfile = function(filepath)\n"
         "  local f = io.open(filepath, 'r')\n"
         "  if not f then return '' end\n"
@@ -1066,7 +1066,7 @@ void register_build_sandbox(lua::State* L, const fs::path& script_dir) {
     );
 
     // cprint stub (just print)
-    lua::L_dostring(L,
+    luaL_dostring(L,
         "cprint = function(...)\n"
         "  local args = {...}\n"
         "  local fmt = args[1] or ''\n"
@@ -1081,7 +1081,7 @@ void register_build_sandbox(lua::State* L, const fs::path& script_dir) {
     );
 
     // string.endswith
-    lua::L_dostring(L,
+    luaL_dostring(L,
         "function string:endswith(suffix)\n"
         "  return suffix == '' or self:sub(-#suffix) == suffix\n"
         "end\n"
@@ -1092,30 +1092,30 @@ void register_build_sandbox(lua::State* L, const fs::path& script_dir) {
 // Returns true if a build script was found and executed successfully.
 // io.write / print that forward to a BuildOutput held as the closure's upvalue.
 // The BuildOutput outlives the Lua state (run_pkgindex_build owns both).
-int build_output_write_(lua::State* L) {
+int build_output_write_(lua_State* L) {
     auto* out = static_cast<const BuildOutput*>(
-        lua::touserdata(L, lua::upvalueindex(1)));
-    const int n = lua::gettop(L);
+        lua_touserdata(L, lua_upvalueindex(1)));
+    const int n = lua_gettop(L);
     for (int i = 1; i <= n; ++i) {
-        unsigned long long len = 0;
-        const char* text = lua::L_tolstring(L, i, &len);
+        std::size_t len = 0;
+        const char* text = luaL_tolstring(L, i, &len);
         if (out && text) (*out)(std::string_view(text, static_cast<std::size_t>(len)));
-        lua::pop(L, 1);
+        lua_pop(L, 1);
     }
     return 0;
 }
 
-int build_output_print_(lua::State* L) {
+int build_output_print_(lua_State* L) {
     auto* out = static_cast<const BuildOutput*>(
-        lua::touserdata(L, lua::upvalueindex(1)));
-    const int n = lua::gettop(L);
+        lua_touserdata(L, lua_upvalueindex(1)));
+    const int n = lua_gettop(L);
     std::string line;
     for (int i = 1; i <= n; ++i) {
-        unsigned long long len = 0;
-        const char* text = lua::L_tolstring(L, i, &len);
+        std::size_t len = 0;
+        const char* text = luaL_tolstring(L, i, &len);
         if (i > 1) line += '\t';
         if (text) line.append(text, static_cast<std::size_t>(len));
-        lua::pop(L, 1);
+        lua_pop(L, 1);
     }
     line += '\n';
     if (out) (*out)(line);
@@ -1135,30 +1135,30 @@ std::string slurp(const fs::path& file, bool& ok) {
 // recipes.template of an index-compat.json's text, read with the json module
 // of the stdlib: the name, "" when absent, or an error.
 std::expected<std::string, std::string> template_name(const std::string& text) {
-    lua::State* L = lua::L_newstate();
+    lua_State* L = luaL_newstate();
     if (!L) return std::unexpected("failed to create lua state");
-    lua::L_openlibs(L);
+    luaL_openlibs(L);
     std::expected<std::string, std::string> result = std::string{};
-    if (lua::L_loadstring(L, std::string(detail::json_lua).c_str()) != lua::OK
-            || lua::pcall(L, 0, 1, 0) != lua::OK) {
-        result = std::unexpected(std::string("the json module: ") + lua::tostring(L, -1));
+    if (luaL_loadstring(L, std::string(detail::json_lua).c_str()) != LUA_OK
+            || lua_pcall(L, 0, 1, 0) != LUA_OK) {
+        result = std::unexpected(std::string("the json module: ") + lua_tostring(L, -1));
     } else {
-        lua::getfield(L, -1, "decode");
-        lua::pushlstring(L, text.data(), text.size());
-        if (lua::pcall(L, 1, 1, 0) != lua::OK) {
-            result = std::unexpected(std::string("not JSON: ") + (lua::tostring(L, -1) ? lua::tostring(L, -1) : "?"));
-        } else if (lua::type(L, -1) == lua::TTABLE) {
-            lua::getfield(L, -1, "recipes");
-            if (lua::type(L, -1) == lua::TTABLE) {
-                lua::getfield(L, -1, "template");
-                if (lua::type(L, -1) == lua::TSTRING) result = std::string(lua::tostring(L, -1));
-                else if (lua::type(L, -1) != lua::TNIL) result = std::unexpected("recipes.template is not a string");
-            } else if (lua::type(L, -1) != lua::TNIL) {
+        lua_getfield(L, -1, "decode");
+        lua_pushlstring(L, text.data(), text.size());
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+            result = std::unexpected(std::string("not JSON: ") + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
+        } else if (lua_type(L, -1) == LUA_TTABLE) {
+            lua_getfield(L, -1, "recipes");
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                lua_getfield(L, -1, "template");
+                if (lua_type(L, -1) == LUA_TSTRING) result = std::string(lua_tostring(L, -1));
+                else if (lua_type(L, -1) != LUA_TNIL) result = std::unexpected("recipes.template is not a string");
+            } else if (lua_type(L, -1) != LUA_TNIL) {
                 result = std::unexpected("recipes is not an object");
             }
         }
     }
-    lua::close(L);
+    lua_close(L);
     return result;
 }
 
@@ -1235,33 +1235,33 @@ std::expected<fs::path, std::string> template_for(const fs::path& recipe) {
 // search, an index build and an install get.
 std::optional<std::string> check_spec3_top_level(const fs::path& pkg_path, const fs::path& recipe_template,
                                                   const fs::path& host_index) {
-    lua::State* L = lua::L_newstate();
+    lua_State* L = luaL_newstate();
     if (!L) return "failed to create lua state";
-    lua::L_openlibs(L);
+    luaL_openlibs(L);
     std::optional<std::string> problem;
     auto run = [&](std::string_view source, const char* what, int results) -> bool {
-        if (lua::L_loadstring(L, std::string(source).c_str()) != lua::OK
-                || lua::pcall(L, 0, results, 0) != lua::OK) {
-            problem = std::string(what) + ": " + (lua::tostring(L, -1) ? lua::tostring(L, -1) : "error");
+        if (luaL_loadstring(L, std::string(source).c_str()) != LUA_OK
+                || lua_pcall(L, 0, results, 0) != LUA_OK) {
+            problem = std::string(what) + ": " + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "error");
             return false;
         }
         return true;
     };
-    lua::newtable(L);
-    lua::setglobal(L, "_LIBXPKG_MODULES");
+    lua_newtable(L);
+    lua_setglobal(L, "_LIBXPKG_MODULES");
     struct Pure { const char* name; std::string_view source; };
     const Pure pure[] = {
         {"path", detail::path_lua}, {"json", detail::json_lua}, {"base64", detail::base64_lua},
     };
     for (const auto& m : pure) {
         if (!run(m.source, m.name, 1)) break;
-        lua::getglobal(L, "_LIBXPKG_MODULES");
-        lua::insert(L, -2);
-        lua::setfield(L, -2, m.name);
-        lua::pop(L, 1);
+        lua_getglobal(L, "_LIBXPKG_MODULES");
+        lua_insert(L, -2);
+        lua_setfield(L, -2, m.name);
+        lua_pop(L, 1);
     }
     if (!problem && run(detail::manifest_lua, "the interface manifest", 1)) {
-        lua::setglobal(L, "_LIBXPKG_MANIFEST");
+        lua_setglobal(L, "_LIBXPKG_MANIFEST");
         run(R"__LUA__(
             for _, m in ipairs(_LIBXPKG_MANIFEST.modules) do
                 if not _LIBXPKG_MODULES[m.name] then
@@ -1294,32 +1294,32 @@ std::optional<std::string> check_spec3_top_level(const fs::path& pkg_path, const
             ec.clear();
         }
         if (!index.empty() && fs::is_directory(index / "libs", ec)) {
-            lua::pushstring(L, index.string().c_str());
-            lua::setglobal(L, "_PKGINDEX_DIR");
+            lua_pushstring(L, index.string().c_str());
+            lua_setglobal(L, "_PKGINDEX_DIR");
         }
-        lua::getglobal(L, "_LIBXPKG_SPEC3_ENV");
-        if (lua::pcall(L, 0, 1, 0) != lua::OK) {
-            problem = lua::tostring(L, -1);
-        } else if (lua::L_loadfilex(L, pkg_path.string().c_str(), "t") != lua::OK) {
-            problem = lua::tostring(L, -1);
+        lua_getglobal(L, "_LIBXPKG_SPEC3_ENV");
+        if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
+            problem = lua_tostring(L, -1);
+        } else if (luaL_loadfilex(L, pkg_path.string().c_str(), "t") != LUA_OK) {
+            problem = lua_tostring(L, -1);
         } else {
-            lua::pushvalue(L, -2);
-            lua::setupvalue(L, -2, 1);  // the chunk's _ENV
-            if (lua::pcall(L, 0, 0, 0) != lua::OK) {
-                problem = lua::tostring(L, -1);
+            lua_pushvalue(L, -2);
+            lua_setupvalue(L, -2, 1);  // the chunk's _ENV
+            if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
+                problem = lua_tostring(L, -1);
             } else if (!recipe_template.empty()) {
                 // The index's template, in the same environment (§9.8).
-                if (lua::L_loadfilex(L, recipe_template.string().c_str(), "t") != lua::OK) {
-                    problem = lua::tostring(L, -1);
+                if (luaL_loadfilex(L, recipe_template.string().c_str(), "t") != LUA_OK) {
+                    problem = lua_tostring(L, -1);
                 } else {
-                    lua::pushvalue(L, -2);
-                    lua::setupvalue(L, -2, 1);
-                    if (lua::pcall(L, 0, 0, 0) != lua::OK) problem = lua::tostring(L, -1);
+                    lua_pushvalue(L, -2);
+                    lua_setupvalue(L, -2, 1);
+                    if (lua_pcall(L, 0, 0, 0) != LUA_OK) problem = lua_tostring(L, -1);
                 }
             }
         }
     }
-    lua::close(L);
+    lua_close(L);
     return problem;
 }
 
@@ -1348,42 +1348,42 @@ bool run_pkgindex_build(const fs::path& repo_dir, const BuildOutput& output) {
                    { shell::Sink::Inherit, shell::Sink::Null });
     }
 
-    lua::State* L = lua::L_newstate();
+    lua_State* L = luaL_newstate();
     if (!L) return false;
-    lua::L_openlibs(L);
+    luaL_openlibs(L);
 
     // Register build sandbox with real filesystem operations
     register_build_sandbox(L, repo_dir);
 
     if (output) {
         auto* sink = const_cast<BuildOutput*>(&output);
-        lua::getglobal(L, "io");
-        lua::pushlightuserdata(L, sink);
-        lua::pushcclosure(L, build_output_write_, 1);
-        lua::setfield(L, -2, "write");
-        lua::pop(L, 1);
-        lua::pushlightuserdata(L, sink);
-        lua::pushcclosure(L, build_output_print_, 1);
-        lua::setglobal(L, "print");
+        lua_getglobal(L, "io");
+        lua_pushlightuserdata(L, sink);
+        lua_pushcclosure(L, build_output_write_, 1);
+        lua_setfield(L, -2, "write");
+        lua_pop(L, 1);
+        lua_pushlightuserdata(L, sink);
+        lua_pushcclosure(L, build_output_print_, 1);
+        lua_setglobal(L, "print");
     }
 
     // Execute the build script
-    if (lua::L_dofile(L, build_script.string().c_str()) != lua::OK) {
-        std::string err = lua::tostring(L, -1);
-        lua::close(L);
+    if (luaL_dofile(L, build_script.string().c_str()) != LUA_OK) {
+        std::string err = lua_tostring(L, -1);
+        lua_close(L);
         return false;
     }
 
     // Call install() function
-    lua::getglobal(L, "install");
-    if (lua::type(L, -1) != lua::TFUNCTION) {
-        lua::close(L);
+    lua_getglobal(L, "install");
+    if (lua_type(L, -1) != LUA_TFUNCTION) {
+        lua_close(L);
         return false;
     }
 
-    int rc = lua::pcall(L, 0, 1, 0);
-    bool ok = (rc == lua::OK);
-    lua::close(L);
+    int rc = lua_pcall(L, 0, 1, 0);
+    bool ok = (rc == LUA_OK);
+    lua_close(L);
     return ok;
 }
 
@@ -1397,9 +1397,9 @@ load_package(const fs::path& pkg_path, const LoaderContext& context) {
     if (!fs::exists(pkg_path))
         return std::unexpected("file not found: " + pkg_path.string());
 
-    lua::State* L = lua::L_newstate();
+    lua_State* L = luaL_newstate();
     if (!L) return std::unexpected("failed to create lua state");
-    lua::L_openlibs(L);
+    luaL_openlibs(L);
 
     // Register loader sandbox: stubs for the compatibility layer's names
     loader_detail::register_loader_sandbox(
@@ -1407,23 +1407,23 @@ load_package(const fs::path& pkg_path, const LoaderContext& context) {
 
     auto recipe_template = loader_detail::template_for(pkg_path);
     if (!recipe_template) {
-        lua::close(L);
+        lua_close(L);
         return std::unexpected(recipe_template.error());
     }
-    if (lua::L_dofile(L, pkg_path.string().c_str()) != lua::OK
-            || (!recipe_template->empty() && lua::L_dofile(L, recipe_template->string().c_str()) != lua::OK)) {
-        std::string err = lua::tostring(L, -1);
-        lua::close(L);
+    if (luaL_dofile(L, pkg_path.string().c_str()) != LUA_OK
+            || (!recipe_template->empty() && luaL_dofile(L, recipe_template->string().c_str()) != LUA_OK)) {
+        std::string err = lua_tostring(L, -1);
+        lua_close(L);
         return std::unexpected("lua error: " + err);
     }
 
-    lua::getglobal(L, "package");
-    if (lua::type(L, -1) != lua::TTABLE) {
-        lua::close(L);
+    lua_getglobal(L, "package");
+    if (lua_type(L, -1) != LUA_TTABLE) {
+        lua_close(L);
         return std::unexpected("'package' global not found in " + pkg_path.string());
     }
 
-    int pkg_idx = lua::gettop(L);
+    int pkg_idx = lua_gettop(L);
     Package p;
     p.spec        = loader_detail::get_str(L, pkg_idx, "spec");
     p.name        = loader_detail::get_str(L, pkg_idx, "name");
@@ -1454,7 +1454,7 @@ load_package(const fs::path& pkg_path, const LoaderContext& context) {
         p.presents = loader_detail::get_command_templates(L, pkg_idx, "presents", kPresents, p.programs, p.warnings);
     }
 
-    lua::close(L);
+    lua_close(L);
     // An executor reads spec from the text, before the recipe runs
     // (declared_spec): a package table whose spec is not the string its text
     // declares would be run in an environment its metadata does not name.

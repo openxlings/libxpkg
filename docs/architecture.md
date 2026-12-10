@@ -103,6 +103,12 @@ graph TD
 - `PackageExecutor::check_installed(ctx)` — 检查安装状态
 - 支持钩子：`installed` / `build` / `install` / `config` / `uninstall`
 
+#### 自动 patch 的上下文
+
+`apply_elfpatch_auto(ctx)` 带上节点的 `ExecutionContext`：配方没有 install 钩子（spec 3 的声明式安装，由宿主放置 payload）时，
+用它注入 `_RUNTIME`（安装目录、运行时依赖及其 loader）；本节点的钩子已运行过时，保留钩子设下的状态（`elfpatch.set`、`elfpatch.skip`）。
+边界模式把同一个上下文交给 worker。
+
 #### elfpatch 的自动 patch 不碰哪些文件（0.0.59）
 
 不管是自动路径还是 `elfpatch.set{...}`，下面三类文件都计入结果的 `skipped`，不交给 patchelf：

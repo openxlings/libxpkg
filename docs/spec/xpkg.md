@@ -415,7 +415,8 @@ naming those calls.
 1. `elfpatch`: the loader and search paths of the payload's ELF and Mach-O
    files are set as `elfpatch.set` declared (by default, to the package's
    closure); files for another machine are skipped and counted. A file to
-   patch with no patch tool fails the step.
+   patch with no patch tool fails the step. A package without `install()`
+   (the host placed its payload) is patched the same way, by default.
 2. The payload rules: what the host would run or load (the programs the
    package registers, the libraries directly in its exported library
    directories, its exported loader) is of the host's machine (§4.2); a file

@@ -98,7 +98,7 @@ std::expected<HookResponse, std::string> HookWorker::dispatch(const HookInvocati
         response.result = executor_->run_script(invocation.context);
         break;
     case HookAction::Elfpatch:
-        response.result = executor_->apply_elfpatch_auto();
+        response.result = executor_->apply_elfpatch_auto(invocation.context);
         break;
     case HookAction::SetLogLevel:
         if (invocation.log_level != "debug" && invocation.log_level != "info" && invocation.log_level != "warn"

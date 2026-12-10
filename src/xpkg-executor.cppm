@@ -1514,12 +1514,24 @@ public:
         return run_hook(HookType::Installed, ctx);
     }
 
-    // Run elfpatch.apply_auto() after the install hook: the payload's loader
-    // and search paths, as the recipe and its dependencies declare them.
-    // `elfpatch` holds what it did and its outcome; `output` is the
-    // "<scanned> <patched> <failed>" text. Safe to call unconditionally.
-    HookResult apply_elfpatch_auto() {
-        if (boundary_) return execute_external_(HookAction::Elfpatch, boundaryContext_);
+    // Run elfpatch.apply_auto() once the payload is in place: the payload's
+    // loader and search paths, as the recipe and its dependencies declare
+    // them. `ctx` is the node's: a recipe with no install hook (the payload
+    // placed by the host, spec 3's declarative install) is patched from it,
+    // and a hook that ran for this node keeps what it set (elfpatch.set,
+    // elfpatch.skip). `elfpatch` holds what it did and its outcome; `output`
+    // is the "<scanned> <patched> <failed>" text. Safe to call unconditionally.
+    HookResult apply_elfpatch_auto(const ExecutionContext& ctx) {
+        if (boundary_) return execute_external_(HookAction::Elfpatch, ctx);
+        lua_getglobal(L_, "_RUNTIME");
+        bool thisNode = false;
+        if (lua_type(L_, -1) == LUA_TTABLE) {
+            lua_getfield(L_, -1, "install_dir");
+            thisNode = lua_type(L_, -1) == LUA_TSTRING && ctx.install_dir.string() == lua_tostring(L_, -1);
+            lua_pop(L_, 1);
+        }
+        lua_pop(L_, 1);
+        if (!thisNode) detail::inject_context(L_, ctx);
         constexpr const char* script = R"__LUA__(
             local ep = _LIBXPKG_MODULES and _LIBXPKG_MODULES["elfpatch"]
             if not ep then return nil end

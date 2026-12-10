@@ -79,7 +79,7 @@ TEST(ElfpatchOutcomeTest, FilesToPatchAndNoToolIsAFailureThatNamesTheTool) {
     ASSERT_TRUE(exec.has_value()) << exec.error();
     ScopedPath path(s.dir / "empty-path");
     ASSERT_TRUE(exec->run_hook(HookType::Install, s.context()).success);
-    auto r = exec->apply_elfpatch_auto();
+    auto r = exec->apply_elfpatch_auto(s.context());
     ASSERT_TRUE(r.success) << r.error;
     ASSERT_TRUE(r.elfpatch.has_value());
     EXPECT_EQ(r.elfpatch->outcome, "failed");
@@ -104,7 +104,7 @@ TEST(ElfpatchOutcomeTest, NothingToPatchNeedsNoTool) {
     ASSERT_TRUE(exec.has_value()) << exec.error();
     ScopedPath path(s.dir / "empty-path");
     ASSERT_TRUE(exec->run_hook(HookType::Install, s.context()).success);
-    auto r = exec->apply_elfpatch_auto();
+    auto r = exec->apply_elfpatch_auto(s.context());
     ASSERT_TRUE(r.elfpatch.has_value());
     EXPECT_EQ(r.elfpatch->outcome, "done");
     EXPECT_TRUE(r.elfpatch->tool_missing.empty());
@@ -156,7 +156,7 @@ TEST(ElfpatchOutcomeTest, LeftAloneFilesAreCountedByWhy) {
     ASSERT_TRUE(exec.has_value()) << exec.error();
     ScopedPath path(tools);
     ASSERT_TRUE(exec->run_hook(HookType::Install, s.context()).success);
-    auto r = exec->apply_elfpatch_auto();
+    auto r = exec->apply_elfpatch_auto(s.context());
     ASSERT_TRUE(r.elfpatch.has_value());
     EXPECT_EQ(r.elfpatch->outcome, "done");
     EXPECT_EQ(r.elfpatch->scanned, 4);
@@ -173,7 +173,7 @@ TEST(ElfpatchOutcomeTest, NoLoaderProviderIsSkippedAndSaysWhy) {
     auto exec = create_executor(s.recipe(std::string(kHeader) + "function install() return true end\n"));
     ASSERT_TRUE(exec.has_value()) << exec.error();
     ASSERT_TRUE(exec->run_hook(HookType::Install, s.context()).success);
-    auto r = exec->apply_elfpatch_auto();
+    auto r = exec->apply_elfpatch_auto(s.context());
     ASSERT_TRUE(r.elfpatch.has_value());
     EXPECT_EQ(r.elfpatch->outcome, "skipped");
 #if defined(_WIN32)
@@ -206,8 +206,40 @@ TEST(ElfpatchOutcomeTest, TheInstallsArchDecidesForeignWithoutALoaderFile) {
     auto ctx = s.context();
     ctx.arch = "arm64";  // an alias: the table knows it is aarch64
     ASSERT_TRUE(exec->run_hook(HookType::Install, ctx).success);
-    auto r = exec->apply_elfpatch_auto();
+    auto r = exec->apply_elfpatch_auto(ctx);
     ASSERT_TRUE(r.elfpatch.has_value());
     EXPECT_EQ(r.elfpatch->skipped_foreign, 1);
+    EXPECT_EQ(r.elfpatch->patched, 1);
+}
+
+// A recipe with no install hook (spec 3's declarative install: the host places
+// the payload) is patched from the node's context: its runtime dependency's
+// loader, as a hook-driven install would be.
+TEST(ElfpatchOutcomeTest, ADeclarativeInstallIsPatchedFromTheNodesContext) {
+#if !defined(__linux__)
+    GTEST_SKIP() << "the ELF patch path runs on linux hosts only";
+#endif
+    Scratch s;
+    const auto tools = s.dir / "tools";
+    fs::create_directories(tools);
+    {
+        std::ofstream f(tools / "patchelf");
+        f << "#!/bin/sh\nif [ \"$1\" = \"--print-interpreter\" ]; then echo /lib64/ld.so; fi\nexit 0\n";
+    }
+    fs::permissions(tools / "patchelf", fs::perms::owner_all, fs::perm_options::replace);
+    write_min_elf64(s.dir / "loader" / "ld.so", kX86_64, false, 0);
+    write_min_elf64(s.dir / "install" / "bin" / "app", kX86_64, true, 1);
+    auto exec = create_executor(s.recipe(
+        "package = { spec = \"3\", name = \"elfpatch-probe\", xpm = { linux = { [\"1.0.0\"] = {} } } }\n"));
+    ASSERT_TRUE(exec.has_value()) << exec.error();
+    ASSERT_FALSE(exec->has_hook(HookType::Install));
+    ScopedPath path(tools);
+    auto ctx = s.context();
+    ctx.runtime_deps_list = {"xim:glibc@2.39"};
+    ctx.deps_exports["xim:glibc@2.39"] = DepExport{.loader = (s.dir / "loader" / "ld.so").generic_string()};
+    auto r = exec->apply_elfpatch_auto(ctx);
+    ASSERT_TRUE(r.success) << r.error;
+    ASSERT_TRUE(r.elfpatch.has_value());
+    EXPECT_EQ(r.elfpatch->outcome, "done") << r.elfpatch->reason;
     EXPECT_EQ(r.elfpatch->patched, 1);
 }

@@ -109,6 +109,15 @@ end
 --             one in it breaks, and every reader of `alias` then shows a
 --             command line where a name belongs.
 --   envs      environment variables
+--   file      (libxpkg 0.0.70) the startable file, relative to the payload
+--             root; may hold ${arch}, which the host expands. Replaces
+--             bindir + filename for a program.
+--   format    (0.0.70) its program format: "ok", "jar", a platform's full
+--             name ("linux-x86_64"); absent: the host's native format
+--   runner    (0.0.70) the runner's package with an optional version
+--             condition in the deps grammar ("xim:okrun>=0.7.1",
+--             "xim:okrun@0.7.3"); absent: the scope's default for the format.
+--             The package is in the recipe's deps.
 --   completion  { protocol = "cmdline" [, entry = "__complete"] }: the
 --             program answers its own completions by the cmdline protocol;
 --             the host writes the four adapters (they only ask the program,
@@ -131,8 +140,34 @@ end
 -- Both must be relative. A payload is shared between subos and
 -- reference-counted, so an absolute destination recorded against it would
 -- be correct for exactly one subos and wrong for the rest.
+local function _check_program_file(name, opt)
+    if opt.file ~= nil then
+        local f = opt.file
+        if type(f) ~= "string" or f == "" or f:match("^[/\\]") or f:match("^%a:") or f:match("%.%.") then
+            error(string.format("xvm.add(%q): file is a file of the payload, relative to its root", name), 3)
+        end
+        if opt.bindir ~= nil or opt.filename ~= nil then
+            error(string.format("xvm.add(%q): file names the program; bindir and filename are its older spelling, not both", name), 3)
+        end
+    end
+    if opt.format ~= nil then
+        if type(opt.format) ~= "string" or not opt.format:match("^[a-z][a-z0-9_%-]*$") or opt.format == "native" then
+            error(string.format("xvm.add(%q): format is a format's name (ok, jar, linux-x86_64); leave it out for the native one", name), 3)
+        end
+    end
+    if opt.runner ~= nil then
+        if type(opt.runner) ~= "string" or not opt.runner:match("^[%w_%-%.]+[%w_%-%.:]*") then
+            error(string.format("xvm.add(%q): runner is a package with an optional version condition (xim:okrun>=0.7.1)", name), 3)
+        end
+        if opt.format == nil then
+            error(string.format("xvm.add(%q): runner is given for a format; name the format too", name), 3)
+        end
+    end
+end
+
 function M.add(name, opt)
     opt = opt or {}
+    _check_program_file(name, opt)
     local entry = {
         op = "add",
         name = name,
@@ -146,6 +181,9 @@ function M.add(name, opt)
         dst      = opt.dst or "",
         args     = opt.args or nil,
         envs     = opt.envs or nil,
+        file     = opt.file or "",
+        format   = opt.format or "",
+        runner   = opt.runner or "",
     }
     local log = _get_log()
     if log then log.debug("xvm add %s version=%s", name, entry.version) end

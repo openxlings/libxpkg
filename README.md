@@ -131,7 +131,7 @@ GitHub Actions 在 Linux、macOS、Windows 上构建并测试,工具链由 mcpp 
 
 ```toml
 [dependencies]
-"mcpplibs.xpkg" = "0.0.68"
+"mcpplibs.xpkg" = "0.0.70"
 ```
 
 ## 相关链接

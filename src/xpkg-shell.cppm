@@ -47,10 +47,10 @@ extern "C" char** environ;
 // through a pipe set up in the process layer, so nothing is appended to the
 // caller's line and a redirect the caller wrote keeps its meaning.
 export module mcpplibs.xpkg.shell;
-import mcpplibs.capi.lua;
+import mcpplibs.mwrap.lua;
 import std;
 
-namespace lua = mcpplibs::capi::lua;
+using namespace mcpplibs::mwrap::lua::macros;
 
 export namespace mcpplibs::xpkg::shell {
 
@@ -124,11 +124,11 @@ Run run(std::string_view line, const Streams& streams = {});
 //
 // os.execute([cmd]): Lua 5.4's results -- true|nil, "exit"|"signal", code;
 // with no command, whether a shell exists (always true).
-int lua_execute(lua::State* L);
+int lua_execute(lua_State* L);
 // os.iorun(cmd) -> string: the command's stdout; its stderr is discarded.
-int lua_iorun(lua::State* L);
+int lua_iorun(lua_State* L);
 // Push the three results of os.execute for `status`.
-void push_status(lua::State* L, const Status& status);
+void push_status(lua_State* L, const Status& status);
 
 } // export namespace mcpplibs::xpkg::shell
 
@@ -595,35 +595,35 @@ std::string windows_command_line(const std::vector<std::string>& argv) {
     return out;
 }
 
-void push_status(lua::State* L, const Status& status) {
+void push_status(lua_State* L, const Status& status) {
     switch (status.kind) {
         case Status::Kind::Exit:
             // luaL_execresult: success is true, any other status is fail.
-            if (status.code == 0) lua::pushboolean(L, 1);
-            else lua::pushnil(L);
-            lua::pushstring(L, "exit");
+            if (status.code == 0) lua_pushboolean(L, 1);
+            else lua_pushnil(L);
+            lua_pushstring(L, "exit");
             break;
         case Status::Kind::Signal:
-            lua::pushnil(L);
-            lua::pushstring(L, "signal");
+            lua_pushnil(L);
+            lua_pushstring(L, "signal");
             break;
         case Status::Kind::Failed:
         case Status::Kind::Refused:
             // luaL_fileresult: fail, message, errno.
-            lua::pushnil(L);
-            lua::pushstring(L, status.message.c_str());
+            lua_pushnil(L);
+            lua_pushstring(L, status.message.c_str());
             break;
     }
-    lua::pushinteger(L, status.code);
+    lua_pushinteger(L, status.code);
 }
 
-int lua_execute(lua::State* L) {
-    unsigned long long length = 0;
+int lua_execute(lua_State* L) {
+    std::size_t length = 0;
     // Nothing with a destructor may be live across this call: a bad argument
     // raises through it, exactly as it does in Lua's own os.execute.
-    const char* cmd = lua::L_optlstring(L, 1, nullptr, &length);
+    const char* cmd = luaL_optlstring(L, 1, nullptr, &length);
     if (!cmd) {
-        lua::pushboolean(L, 1);
+        lua_pushboolean(L, 1);
         return 1;
     }
     const Status status = run(std::string_view(cmd, length)).status;
@@ -631,15 +631,15 @@ int lua_execute(lua::State* L) {
     return 3;
 }
 
-int lua_iorun(lua::State* L) {
-    unsigned long long length = 0;
-    const char* cmd = lua::tolstring(L, 1, &length);
+int lua_iorun(lua_State* L) {
+    std::size_t length = 0;
+    const char* cmd = lua_tolstring(L, 1, &length);
     if (!cmd) {
-        lua::pushstring(L, "");
+        lua_pushstring(L, "");
         return 1;
     }
     const Run ran = run(std::string_view(cmd, length), { Sink::Capture, Sink::Null });
-    lua::pushlstring(L, ran.output.data(), ran.output.size());
+    lua_pushlstring(L, ran.output.data(), ran.output.size());
     return 1;
 }
 

@@ -278,3 +278,47 @@ TEST(CheckTest, TheInterfaceManifestIsData) {
     EXPECT_TRUE(sleep->second.empty());
     EXPECT_NE(std::ranges::find(m.host, "elfpatch.apply_auto"), m.host.end());
 }
+
+// runner-dep (libxpkg 0.0.70): a program's runner is in the platform's runtime
+// deps, so the install plan has it before config() runs.
+TEST(CheckTest, ARunnerOutsideTheDepsIsNamedPerPlatform) {
+    Index index;
+    const auto without = index.recipe(R"LUA(package = {
+    spec = "3", name = "probe", programs = { "probe" },
+    xpm = {
+        linux = { deps = { "xim:okrun" }, ["1.0.0"] = { url = "https://ex/p.tar.gz", sha256 = "aa", archs = { "x86_64" } } },
+        macosx = { ["1.0.0"] = { url = "https://ex/p.tar.gz", sha256 = "aa", archs = { "arm64" } } },
+    },
+}
+import("xim.libxpkg.xvm")
+function config()
+    xvm.add("probe", { file = "lib/probe.oke", format = "ok", runner = "okrun>=0.7.1" })
+    return true
+end
+)LUA");
+    const auto findings = check_recipe(without);
+    const auto* f = find(findings, "runner-dep");
+    ASSERT_NE(f, nullptr) << codes(findings).size();
+    EXPECT_EQ(f->severity, "error");
+    EXPECT_NE(f->message.find("macosx"), std::string::npos) << f->message;
+    EXPECT_EQ(f->message.find("linux"), std::string::npos) << "linux has it (xim:okrun is okrun): " << f->message;
+    EXPECT_GT(f->line, 0);
+}
+
+TEST(CheckTest, ARunnerInTheDepsIsNoFinding) {
+    Index index;
+    const auto with = index.recipe(R"LUA(package = {
+    spec = "3", name = "probe", programs = { "probe" },
+    xpm = {
+        linux = { deps = { runtime = { "okrun@0.7.3" } }, ["1.0.0"] = { url = "https://ex/p.tar.gz", sha256 = "aa", archs = { "x86_64" } } },
+    },
+}
+import("xim.libxpkg.xvm")
+function config()
+    -- runner = "not-this" in a comment is not a declaration
+    xvm.add("probe", { file = "lib/probe.oke", format = "ok", runner = "xim:okrun@0.7.3" })
+    return true
+end
+)LUA");
+    EXPECT_EQ(find(check_recipe(with), "runner-dep"), nullptr);
+}

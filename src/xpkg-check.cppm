@@ -5,10 +5,10 @@ import mcpplibs.xpkg;
 import mcpplibs.xpkg.compat;
 import mcpplibs.xpkg.loader;
 import mcpplibs.xpkg.lua_stdlib;
-import mcpplibs.capi.lua;
+import mcpplibs.mwrap.lua;
 import std;
 
-namespace lua = mcpplibs::capi::lua;
+using namespace mcpplibs::mwrap::lua::macros;
 namespace fs  = std::filesystem;
 
 // The format's checker (design 2026-11-27 §9.9): what is wrong with a recipe by
@@ -39,7 +39,9 @@ struct Finding {
 //                           recipe of spec 1 or 2, where the host does not read it
 //   build-hook     warning  build() in a recipe of spec 3, which defines installed,
 //                           install, config and uninstall
-//   dropped        warning  a field the loader dropped (extensions, host_facts)
+//   dropped        warning  a field the loader dropped (extensions, host_facts, runs, presents)
+//   runner-dep     error    a program's `runner` names a package the platform's deps do not
+//                           (libxpkg 0.0.70): the install plan learns of it before config() runs
 std::vector<Finding> check_recipe(const fs::path& recipe);
 
 // The findings of every recipe under <index>/pkgs, keyed by the recipe's path,
@@ -84,6 +86,23 @@ const InterfaceManifest& interface_manifest();
 
 namespace mcpplibs::xpkg::check_detail {
 
+// A package reference without its version condition: `xim:okrun>=0.7.1` -> `xim:okrun`.
+std::string package_of(std::string_view ref) {
+    const auto end = ref.find_first_of("@<>=^~ ");
+    return std::string(ref.substr(0, end));
+}
+
+// Two package references name the same package: equal, or equal after the
+// namespace when only one of them writes it (a bare name is the recipe's index).
+bool same_package(std::string_view a, std::string_view b) {
+    if (a == b) return true;
+    const auto ca = a.find(':'), cb = b.find(':');
+    if ((ca == std::string_view::npos) == (cb == std::string_view::npos)) return false;
+    const auto na = ca == std::string_view::npos ? a : a.substr(ca + 1);
+    const auto nb = cb == std::string_view::npos ? b : b.substr(cb + 1);
+    return na == nb;
+}
+
 // The recipe's code: comments and strings blanked (mcpplibs.xpkg's recipe_code).
 std::string code_only(std::string_view text) { return recipe_code(text); }
 
@@ -100,26 +119,26 @@ bool is_name_char(char c) {
 std::vector<std::pair<std::string, std::string>> compat_names() {
     static const auto names = [] {
         std::vector<std::pair<std::string, std::string>> out;
-        lua::State* L = lua::L_newstate();
+        lua_State* L = luaL_newstate();
         if (!L) return out;
-        lua::L_openlibs(L);
-        if (lua::L_loadstring(L, std::string(detail::manifest_lua).c_str()) == lua::OK
-                && lua::pcall(L, 0, 1, 0) == lua::OK) {
-            lua::getfield(L, -1, "compat");
-            const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= count; ++i) {
-                lua::rawgeti(L, -1, i);
-                lua::rawgeti(L, -1, 1);
-                std::string name = lua::type(L, -1) == lua::TSTRING ? lua::tostring(L, -1) : "";
-                lua::pop(L, 1);
-                lua::rawgeti(L, -1, 2);
-                std::string instead = lua::type(L, -1) == lua::TSTRING ? lua::tostring(L, -1) : "";
-                lua::pop(L, 2);
+        luaL_openlibs(L);
+        if (luaL_loadstring(L, std::string(detail::manifest_lua).c_str()) == LUA_OK
+                && lua_pcall(L, 0, 1, 0) == LUA_OK) {
+            lua_getfield(L, -1, "compat");
+            const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= count; ++i) {
+                lua_rawgeti(L, -1, i);
+                lua_rawgeti(L, -1, 1);
+                std::string name = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+                lua_pop(L, 1);
+                lua_rawgeti(L, -1, 2);
+                std::string instead = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+                lua_pop(L, 2);
                 // "import of an unknown module" and the like are not names.
                 if (!name.empty() && name.find(' ') == std::string::npos) out.emplace_back(name, instead);
             }
         }
-        lua::close(L);
+        lua_close(L);
         return out;
     }();
     return names;
@@ -302,6 +321,38 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
         out.push_back({ .code = "strip", .severity = "warning",
                         .message = "strip is read for recipes of spec 3; a recipe of spec 1 or 2 is landed by its install hook" });
     }
+    // runner-dep: every `runner = "<package>..."` in the code names a package of
+    // the deps of each platform the recipe has entries for.
+    for (std::size_t at = code.find("runner"); at != std::string::npos; at = code.find("runner", at + 1)) {
+        if (at > 0 && is_name_char(code[at - 1])) continue;
+        std::size_t k = at + 6;
+        if (k < code.size() && is_name_char(code[k])) continue;
+        while (k < code.size() && (code[k] == ' ' || code[k] == '\t')) ++k;
+        if (k >= code.size() || code[k] != '=' || (k + 1 < code.size() && code[k + 1] == '=')) continue;
+        ++k;
+        while (k < text.size() && (text[k] == ' ' || text[k] == '\t')) ++k;
+        if (k >= text.size() || (text[k] != '"' && text[k] != '\'')) continue;
+        const char quote = text[k];
+        const auto close = text.find(quote, k + 1);
+        if (close == std::string::npos) continue;
+        const auto runner = package_of(std::string_view(text).substr(k + 1, close - k - 1));
+        if (runner.empty()) continue;
+        std::vector<std::string> missing;
+        for (const auto& [platform, _] : pkg.xpm.entries) {
+            const auto it = pkg.xpm.runtime_deps.find(platform);
+            const bool has = it != pkg.xpm.runtime_deps.end() &&
+                std::ranges::any_of(it->second, [&](const std::string& d) { return same_package(package_of(d), runner); });
+            if (!has) missing.push_back(platform);
+        }
+        std::ranges::sort(missing);
+        std::string platforms;
+        for (const auto& m : missing) platforms += (platforms.empty() ? "" : ", ") + m;
+        if (!missing.empty())
+            out.push_back({ .code = "runner-dep", .severity = "error",
+                            .message = "runner " + runner + " is not in the deps of " + platforms +
+                                       ": add it there, so the install plan has it before config() runs",
+                            .line = line_of(code, at) });
+    }
     if (spec3) {
         for (std::size_t at = code.find("function build"); at != std::string::npos; at = code.find("function build", at + 1)) {
             const auto end = at + std::string_view("function build").size();
@@ -317,80 +368,80 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
 const InterfaceManifest& interface_manifest() {
     static const InterfaceManifest manifest = [] {
         InterfaceManifest out;
-        lua::State* L = lua::L_newstate();
+        lua_State* L = luaL_newstate();
         if (!L) return out;
-        lua::L_openlibs(L);
+        luaL_openlibs(L);
         const auto str = [L](int at) -> std::string {
-            return lua::type(L, at) == lua::TSTRING ? lua::tostring(L, at) : "";
+            return lua_type(L, at) == LUA_TSTRING ? lua_tostring(L, at) : "";
         };
         const auto field = [&](const char* key) {
-            lua::getfield(L, -1, key);
+            lua_getfield(L, -1, key);
             auto v = str(-1);
-            lua::pop(L, 1);
+            lua_pop(L, 1);
             return v;
         };
         // The strings of the list at the top of the stack.
         const auto strings = [&] {
             std::vector<std::string> v;
-            const auto n = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= n; ++i) {
-                lua::rawgeti(L, -1, i);
+            const auto n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= n; ++i) {
+                lua_rawgeti(L, -1, i);
                 if (auto s = str(-1); !s.empty()) v.push_back(std::move(s));
-                lua::pop(L, 1);
+                lua_pop(L, 1);
             }
             return v;
         };
-        if (lua::L_loadstring(L, std::string(detail::manifest_lua).c_str()) == lua::OK
-                && lua::pcall(L, 0, 1, 0) == lua::OK) {
-            lua::getfield(L, -1, "modules");
-            const auto modules = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer m = 1; m <= modules; ++m) {
-                lua::rawgeti(L, -1, m);
+        if (luaL_loadstring(L, std::string(detail::manifest_lua).c_str()) == LUA_OK
+                && lua_pcall(L, 0, 1, 0) == LUA_OK) {
+            lua_getfield(L, -1, "modules");
+            const auto modules = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer m = 1; m <= modules; ++m) {
+                lua_rawgeti(L, -1, m);
                 InterfaceModule mod { .name = field("name"), .summary = field("summary") };
-                lua::getfield(L, -1, "entries");
-                const auto rows = static_cast<lua::Integer>(lua::rawlen(L, -1));
-                for (lua::Integer r = 1; r <= rows; ++r) {
-                    lua::rawgeti(L, -1, r);
+                lua_getfield(L, -1, "entries");
+                const auto rows = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                for (lua_Integer r = 1; r <= rows; ++r) {
+                    lua_rawgeti(L, -1, r);
                     InterfaceName row;
-                    lua::rawgeti(L, -1, 1); row.name = mod.name + "." + str(-1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 2); row.kind = str(-1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 3); row.signature = str(-1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 4); row.summary = str(-1); lua::pop(L, 1);
+                    lua_rawgeti(L, -1, 1); row.name = mod.name + "." + str(-1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 2); row.kind = str(-1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 3); row.signature = str(-1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 4); row.summary = str(-1); lua_pop(L, 1);
                     row.since = field("since");
                     row.platforms = field("platforms");
                     mod.names.push_back(std::move(row));
-                    lua::pop(L, 1);
+                    lua_pop(L, 1);
                 }
-                lua::pop(L, 2);
+                lua_pop(L, 2);
                 out.modules.push_back(std::move(mod));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
 
-            lua::getfield(L, -1, "stdlib");
-            lua::getfield(L, -1, "globals");   out.stdlib_globals = strings();   lua::pop(L, 1);
-            lua::getfield(L, -1, "libraries"); out.stdlib_libraries = strings(); lua::pop(L, 1);
-            lua::getfield(L, -1, "os");        out.stdlib_os = strings();        lua::pop(L, 1);
-            lua::pop(L, 1);
+            lua_getfield(L, -1, "stdlib");
+            lua_getfield(L, -1, "globals");   out.stdlib_globals = strings();   lua_pop(L, 1);
+            lua_getfield(L, -1, "libraries"); out.stdlib_libraries = strings(); lua_pop(L, 1);
+            lua_getfield(L, -1, "os");        out.stdlib_os = strings();        lua_pop(L, 1);
+            lua_pop(L, 1);
 
-            lua::getfield(L, -1, "host");
+            lua_getfield(L, -1, "host");
             out.host = strings();
-            lua::pop(L, 1);
+            lua_pop(L, 1);
 
-            lua::getfield(L, -1, "compat");
-            const auto count = static_cast<lua::Integer>(lua::rawlen(L, -1));
-            for (lua::Integer i = 1; i <= count; ++i) {
-                lua::rawgeti(L, -1, i);
-                lua::rawgeti(L, -1, 1);
+            lua_getfield(L, -1, "compat");
+            const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= count; ++i) {
+                lua_rawgeti(L, -1, i);
+                lua_rawgeti(L, -1, 1);
                 auto name = str(-1);
-                lua::pop(L, 1);
-                lua::rawgeti(L, -1, 2);
+                lua_pop(L, 1);
+                lua_rawgeti(L, -1, 2);
                 auto instead = str(-1);
-                lua::pop(L, 2);
+                lua_pop(L, 2);
                 if (!name.empty()) out.compat.emplace_back(std::move(name), std::move(instead));
             }
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
-        lua::close(L);
+        lua_close(L);
         return out;
     }();
     return manifest;

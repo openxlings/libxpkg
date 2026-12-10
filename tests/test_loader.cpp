@@ -989,3 +989,44 @@ TEST(LoaderTest, HostFacts_DoNotChangeTheOtherFields) {
     EXPECT_EQ(with->xpm.entries.size(), without->xpm.entries.size());
     EXPECT_TRUE(without->host_facts.empty());
 }
+
+// ---- runs, presents (libxpkg 0.0.70) ----
+
+TEST(LoaderTest, RunsAndPresents_KeptByName) {
+    auto p = load_package(write_recipe("runs-presents",
+        "  programs = { \"okrun\", \"luban\" },\n"
+        "  runs = { ok = { program = \"okrun\", command = { \"${program}\", \"--argv0=${argv0}\", \"--\", \"${file}\" } },\n"
+        "           [\"linux-x86_64\"] = { program = \"okrun\", command = { \"${program}\", \"${file}\" } } },\n"
+        "  presents = { luban = { program = \"luban\", command = { \"${program}\", \"__present\", \"${scope}\" } } },"));
+    ASSERT_TRUE(p.has_value()) << p.error();
+    EXPECT_TRUE(p->warnings.empty()) << p->warnings.front();
+    ASSERT_EQ(p->runs.size(), 2u);
+    EXPECT_EQ(p->runs.at("ok").program, "okrun");
+    EXPECT_EQ(p->runs.at("ok").command,
+              (std::vector<std::string>{ "${program}", "--argv0=${argv0}", "--", "${file}" }));
+    EXPECT_TRUE(p->runs.contains("linux-x86_64"));
+    ASSERT_EQ(p->presents.size(), 1u);
+    EXPECT_EQ(p->presents.at("luban").command.back(), "${scope}");
+}
+
+TEST(LoaderTest, RunsAndPresents_AbsentAreEmpty) {
+    auto p = load_package(write_recipe("runs-absent", ""));
+    ASSERT_TRUE(p.has_value()) << p.error();
+    EXPECT_TRUE(p->runs.empty());
+    EXPECT_TRUE(p->presents.empty());
+}
+
+TEST(LoaderTest, RunsAndPresents_DropWhatTheHostCannotRunWhole) {
+    auto p = load_package(write_recipe("runs-bad",
+        "  programs = { \"okrun\" },\n"
+        "  runs = { native = { program = \"okrun\", command = { \"${program}\" } },\n"
+        "           jar = { program = \"java\", command = { \"${program}\", \"-jar\", \"${file}\" } },\n"
+        "           wasm = { program = \"okrun\", command = { \"${program}\", \"${scope}\" } },\n"
+        "           ok = { program = \"okrun\", command = {} },\n"
+        "           [\"Bad Name\"] = { program = \"okrun\", command = { \"${program}\" } } },\n"
+        "  presents = { luban = { program = \"okrun\", command = { \"${program}\", \"${file}\" } } },"));
+    ASSERT_TRUE(p.has_value()) << p.error();
+    EXPECT_TRUE(p->runs.empty());
+    EXPECT_TRUE(p->presents.empty());
+    EXPECT_EQ(p->warnings.size(), 6u);
+}

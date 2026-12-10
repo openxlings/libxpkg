@@ -39,7 +39,9 @@ struct Finding {
 //                           recipe of spec 1 or 2, where the host does not read it
 //   build-hook     warning  build() in a recipe of spec 3, which defines installed,
 //                           install, config and uninstall
-//   dropped        warning  a field the loader dropped (extensions, host_facts)
+//   dropped        warning  a field the loader dropped (extensions, host_facts, runs, presents)
+//   runner-dep     error    a program's `runner` names a package the platform's deps do not
+//                           (libxpkg 0.0.70): the install plan learns of it before config() runs
 std::vector<Finding> check_recipe(const fs::path& recipe);
 
 // The findings of every recipe under <index>/pkgs, keyed by the recipe's path,
@@ -83,6 +85,23 @@ const InterfaceManifest& interface_manifest();
 } // export namespace mcpplibs::xpkg
 
 namespace mcpplibs::xpkg::check_detail {
+
+// A package reference without its version condition: `xim:okrun>=0.7.1` -> `xim:okrun`.
+std::string package_of(std::string_view ref) {
+    const auto end = ref.find_first_of("@<>=^~ ");
+    return std::string(ref.substr(0, end));
+}
+
+// Two package references name the same package: equal, or equal after the
+// namespace when only one of them writes it (a bare name is the recipe's index).
+bool same_package(std::string_view a, std::string_view b) {
+    if (a == b) return true;
+    const auto ca = a.find(':'), cb = b.find(':');
+    if ((ca == std::string_view::npos) == (cb == std::string_view::npos)) return false;
+    const auto na = ca == std::string_view::npos ? a : a.substr(ca + 1);
+    const auto nb = cb == std::string_view::npos ? b : b.substr(cb + 1);
+    return na == nb;
+}
 
 // The recipe's code: comments and strings blanked (mcpplibs.xpkg's recipe_code).
 std::string code_only(std::string_view text) { return recipe_code(text); }
@@ -301,6 +320,38 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
     if (stripStated && !spec3) {
         out.push_back({ .code = "strip", .severity = "warning",
                         .message = "strip is read for recipes of spec 3; a recipe of spec 1 or 2 is landed by its install hook" });
+    }
+    // runner-dep: every `runner = "<package>..."` in the code names a package of
+    // the deps of each platform the recipe has entries for.
+    for (std::size_t at = code.find("runner"); at != std::string::npos; at = code.find("runner", at + 1)) {
+        if (at > 0 && is_name_char(code[at - 1])) continue;
+        std::size_t k = at + 6;
+        if (k < code.size() && is_name_char(code[k])) continue;
+        while (k < code.size() && (code[k] == ' ' || code[k] == '\t')) ++k;
+        if (k >= code.size() || code[k] != '=' || (k + 1 < code.size() && code[k + 1] == '=')) continue;
+        ++k;
+        while (k < text.size() && (text[k] == ' ' || text[k] == '\t')) ++k;
+        if (k >= text.size() || (text[k] != '"' && text[k] != '\'')) continue;
+        const char quote = text[k];
+        const auto close = text.find(quote, k + 1);
+        if (close == std::string::npos) continue;
+        const auto runner = package_of(std::string_view(text).substr(k + 1, close - k - 1));
+        if (runner.empty()) continue;
+        std::vector<std::string> missing;
+        for (const auto& [platform, _] : pkg.xpm.entries) {
+            const auto it = pkg.xpm.runtime_deps.find(platform);
+            const bool has = it != pkg.xpm.runtime_deps.end() &&
+                std::ranges::any_of(it->second, [&](const std::string& d) { return same_package(package_of(d), runner); });
+            if (!has) missing.push_back(platform);
+        }
+        std::ranges::sort(missing);
+        std::string platforms;
+        for (const auto& m : missing) platforms += (platforms.empty() ? "" : ", ") + m;
+        if (!missing.empty())
+            out.push_back({ .code = "runner-dep", .severity = "error",
+                            .message = "runner " + runner + " is not in the deps of " + platforms +
+                                       ": add it there, so the install plan has it before config() runs",
+                            .line = line_of(code, at) });
     }
     if (spec3) {
         for (std::size_t at = code.find("function build"); at != std::string::npos; at = code.find("function build", at + 1)) {

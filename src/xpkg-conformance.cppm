@@ -3,10 +3,10 @@ module;
 export module mcpplibs.xpkg.conformance;
 import mcpplibs.xpkg;
 import mcpplibs.xpkg.lua_stdlib;
-import mcpplibs.capi.lua;
+import mcpplibs.mwrap.lua;
 import std;
 
-namespace lua = mcpplibs::capi::lua;
+using namespace mcpplibs::mwrap::lua::macros;
 namespace fs  = std::filesystem;
 
 // The conformance cases of the xpkg format (design 2026-11-27 §9.9): recipes,
@@ -93,32 +93,32 @@ namespace mcpplibs::xpkg::conformance {
 
 namespace {
 
-std::string str_at(lua::State* L, int at) {
-    if (lua::type(L, at) == lua::TSTRING) return lua::tostring(L, at);
-    if (lua::type(L, at) == lua::TNUMBER) return std::to_string(static_cast<long long>(lua::tointeger(L, at)));
+std::string str_at(lua_State* L, int at) {
+    if (lua_type(L, at) == LUA_TSTRING) return lua_tostring(L, at);
+    if (lua_type(L, at) == LUA_TNUMBER) return std::to_string(static_cast<long long>(lua_tointeger(L, at)));
     return {};
 }
 
-std::string field(lua::State* L, const char* key) {
-    lua::getfield(L, -1, key);
+std::string field(lua_State* L, const char* key) {
+    lua_getfield(L, -1, key);
     auto v = str_at(L, -1);
-    lua::pop(L, 1);
+    lua_pop(L, 1);
     return v;
 }
 
 // The list of expectations at the top of the stack: { { path, is [, text = ...] }, ... }.
-std::vector<Expectation> expectations(lua::State* L) {
+std::vector<Expectation> expectations(lua_State* L) {
     std::vector<Expectation> out;
-    if (lua::type(L, -1) != lua::TTABLE) return out;
-    const auto n = static_cast<lua::Integer>(lua::rawlen(L, -1));
-    for (lua::Integer i = 1; i <= n; ++i) {
-        lua::rawgeti(L, -1, i);
+    if (lua_type(L, -1) != LUA_TTABLE) return out;
+    const auto n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, -1, i);
         Expectation e;
-        lua::rawgeti(L, -1, 1); e.path = str_at(L, -1); lua::pop(L, 1);
-        lua::rawgeti(L, -1, 2); e.is = str_at(L, -1); lua::pop(L, 1);
-        lua::getfield(L, -1, "text");
-        if (lua::type(L, -1) == lua::TSTRING) e.text = lua::tostring(L, -1);
-        lua::pop(L, 2);
+        lua_rawgeti(L, -1, 1); e.path = str_at(L, -1); lua_pop(L, 1);
+        lua_rawgeti(L, -1, 2); e.is = str_at(L, -1); lua_pop(L, 1);
+        lua_getfield(L, -1, "text");
+        if (lua_type(L, -1) == LUA_TSTRING) e.text = lua_tostring(L, -1);
+        lua_pop(L, 2);
         if (e.path.empty() || (e.is != "file" && e.is != "dir" && e.is != "symlink" && e.is != "absent"))
             throw std::runtime_error("an expectation names a path and file, dir, symlink or absent");
         out.push_back(std::move(e));
@@ -127,14 +127,14 @@ std::vector<Expectation> expectations(lua::State* L) {
 }
 
 Case read_case(std::string_view name, std::string_view text) {
-    lua::State* L = lua::L_newstate();
+    lua_State* L = luaL_newstate();
     if (!L) throw std::runtime_error("no Lua state");
-    struct Close { lua::State* L; ~Close() { lua::close(L); } } close{L};
-    lua::L_openlibs(L);
+    struct Close { lua_State* L; ~Close() { lua_close(L); } } close{L};
+    luaL_openlibs(L);
     const std::string chunk(text);
-    if (lua::L_loadstring(L, chunk.c_str()) != lua::OK || lua::pcall(L, 0, 1, 0) != lua::OK)
+    if (luaL_loadstring(L, chunk.c_str()) != LUA_OK || lua_pcall(L, 0, 1, 0) != LUA_OK)
         throw std::runtime_error(std::format("conformance case {}: {}", name, str_at(L, -1)));
-    if (lua::type(L, -1) != lua::TTABLE)
+    if (lua_type(L, -1) != LUA_TTABLE)
         throw std::runtime_error(std::format("conformance case {}: returns no table", name));
     Case c;
     c.name = name;
@@ -144,78 +144,78 @@ Case read_case(std::string_view name, std::string_view text) {
     c.install = field(L, "install");
     c.executor_error = field(L, "executor_error");
 
-    lua::getfield(L, -1, "files");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        lua::pushnil(L);
-        while (lua::next(L, -2) != 0) {
+    lua_getfield(L, -1, "files");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        lua_pushnil(L);
+        while (lua_next(L, -2) != 0) {
             c.files[str_at(L, -2)] = str_at(L, -1);
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
 
-    lua::getfield(L, -1, "loaded");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        lua::pushnil(L);
-        while (lua::next(L, -2) != 0) {
+    lua_getfield(L, -1, "loaded");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        lua_pushnil(L);
+        while (lua_next(L, -2) != 0) {
             c.loaded[str_at(L, -2)] = str_at(L, -1);
-            lua::pop(L, 1);
+            lua_pop(L, 1);
         }
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
 
-    lua::getfield(L, -1, "resolve");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        const auto n = static_cast<lua::Integer>(lua::rawlen(L, -1));
-        for (lua::Integer i = 1; i <= n; ++i) {
-            lua::rawgeti(L, -1, i);
+    lua_getfield(L, -1, "resolve");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        const auto n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
             Resolution r { .platform = field(L, "platform"), .arch = field(L, "arch"),
                            .version = field(L, "version"), .url = field(L, "url"),
                            .sha256 = field(L, "sha256"), .error = field(L, "error") };
-            lua::getfield(L, -1, "strip");
-            if (lua::type(L, -1) == lua::TNUMBER) r.strip = static_cast<int>(lua::tointeger(L, -1));
-            lua::pop(L, 2);
+            lua_getfield(L, -1, "strip");
+            if (lua_type(L, -1) == LUA_TNUMBER) r.strip = static_cast<int>(lua_tointeger(L, -1));
+            lua_pop(L, 2);
             c.resolve.push_back(std::move(r));
         }
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
 
-    lua::getfield(L, -1, "hooks");
-    if (lua::type(L, -1) == lua::TTABLE) {
-        const auto n = static_cast<lua::Integer>(lua::rawlen(L, -1));
-        for (lua::Integer i = 1; i <= n; ++i) {
-            lua::rawgeti(L, -1, i);
+    lua_getfield(L, -1, "hooks");
+    if (lua_type(L, -1) == LUA_TTABLE) {
+        const auto n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
             Step s;
-            lua::rawgeti(L, -1, 1); s.hook = str_at(L, -1); lua::pop(L, 1);
-            lua::getfield(L, -1, "ok");
-            s.ok = lua::type(L, -1) == lua::TNIL || lua::toboolean(L, -1);
-            lua::pop(L, 1);
+            lua_rawgeti(L, -1, 1); s.hook = str_at(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "ok");
+            s.ok = lua_type(L, -1) == LUA_TNIL || lua_toboolean(L, -1);
+            lua_pop(L, 1);
             s.error = field(L, "error");
-            lua::getfield(L, -1, "after"); s.after = expectations(L); lua::pop(L, 1);
-            lua::getfield(L, -1, "call_failures");
-            if (lua::type(L, -1) == lua::TNUMBER) s.call_failures = static_cast<std::size_t>(lua::tointeger(L, -1));
-            lua::pop(L, 1);
-            lua::getfield(L, -1, "notices");
-            if (lua::type(L, -1) == lua::TTABLE) {
-                const auto m = static_cast<lua::Integer>(lua::rawlen(L, -1));
-                for (lua::Integer j = 1; j <= m; ++j) {
-                    lua::rawgeti(L, -1, j);
+            lua_getfield(L, -1, "after"); s.after = expectations(L); lua_pop(L, 1);
+            lua_getfield(L, -1, "call_failures");
+            if (lua_type(L, -1) == LUA_TNUMBER) s.call_failures = static_cast<std::size_t>(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "notices");
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                const auto m = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                for (lua_Integer j = 1; j <= m; ++j) {
+                    lua_rawgeti(L, -1, j);
                     NoticeExpectation ne;
-                    lua::rawgeti(L, -1, 1); ne.level = str_at(L, -1); lua::pop(L, 1);
-                    lua::rawgeti(L, -1, 2); ne.contains = str_at(L, -1); lua::pop(L, 2);
+                    lua_rawgeti(L, -1, 1); ne.level = str_at(L, -1); lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 2); ne.contains = str_at(L, -1); lua_pop(L, 2);
                     s.notices.push_back(std::move(ne));
                 }
             }
-            lua::pop(L, 2);
+            lua_pop(L, 2);
             if (s.hook.empty()) throw std::runtime_error(std::format("conformance case {}: a step names no hook", name));
             c.hooks.push_back(std::move(s));
         }
     }
-    lua::pop(L, 1);
+    lua_pop(L, 1);
 
-    lua::getfield(L, -1, "payload");
+    lua_getfield(L, -1, "payload");
     c.payload = expectations(L);
-    lua::pop(L, 1);
+    lua_pop(L, 1);
 
     if (c.package.empty() || c.chapter.empty())
         throw std::runtime_error(std::format("conformance case {}: names no package or chapter", name));

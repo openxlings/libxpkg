@@ -1121,8 +1121,9 @@ function M.auto(enable_or_opts)
     return _RUNTIME.elfpatch_legacy_auto
 end
 
--- Internal apply, called by xlings's apply_elfpatch_auto() after the
--- install hook returns. Decision tree mirrors the design doc:
+-- Internal apply, called by the host's apply_elfpatch_auto(ctx) once the
+-- payload is in place (after the install hook, or with none: spec 3's
+-- declarative install), with _RUNTIME the node's. Decision tree mirrors the design doc:
 --   1. user_skip  → return
 --   2. user_override → use hook-given opts
 --   3. self_exports.loader exists → use own loader (e.g. glibc itself)
@@ -1179,7 +1180,7 @@ function M._apply()
     end
 
     local target = (_RUNTIME and _RUNTIME.install_dir)
-    if not target then return _skipped("no install directory") end
+    if not target or target == "" then return _skipped("no install directory") end
 
     -- Helper: scan runtime deps for loader providers.
     local function _loader_candidates()

@@ -526,7 +526,7 @@ TEST(ExecutorTest, ApplyElfpatchAuto_DisabledReturnsZeroCounts) {
     auto exec = create_executor(HELLO_PKG);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ExecutionContext{});
     EXPECT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "0 0 0");
 }
@@ -549,10 +549,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_WindowsSkipsPatching) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "windows"));
+    const auto ctx = make_context(install_dir, "windows");
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "0 0 0");
 
@@ -604,10 +605,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_LinuxUsesPatchelfForElf) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "linux", tools_dir));
+    const auto ctx = make_context(install_dir, "linux", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "1 1 0");
 
@@ -697,10 +699,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_ForcesRpathOnExecutablesOnly) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "linux", tools_dir));
+    const auto ctx = make_context(install_dir, "linux", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
 
     std::ifstream log_file(log_path);
@@ -793,11 +796,11 @@ TEST(ExecutorTest, ElfpatchGate_LeavesStaticForeignAndSkippedFilesAlone) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install,
-                                      make_context(install_dir, "linux", tools_dir));
+    const auto ctx = make_context(install_dir, "linux", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     ASSERT_TRUE(patch_result.success) << patch_result.error;
     // scanned patched failed: all five are seen, two are patched.
     EXPECT_EQ(patch_result.output, "5 2 0");
@@ -866,11 +869,11 @@ TEST(ExecutorTest, ElfpatchGate_ScanLimitsTheWalk) {
 
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
-    auto hook_result = exec->run_hook(HookType::Install,
-                                      make_context(install_dir, "linux", tools_dir));
+    const auto ctx = make_context(install_dir, "linux", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     ASSERT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "1 1 0");
 
@@ -1909,7 +1912,7 @@ TEST(ExecutorTest, FindTool_PrefersPayloadOverViewAndHost) {
     auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
 
     std::ifstream log_file(log_path);
@@ -1981,7 +1984,7 @@ TEST(ExecutorTest, FindTool_FallsBackToViewWhenNoPayloadExists) {
     auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
 
     std::ifstream log_file(log_path);
@@ -2055,9 +2058,10 @@ TEST(ExecutorTest, ApplyElfpatchAuto_LinuxRpathBeforeInterpreter) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "linux", tools_dir));
+    const auto ctx = make_context(install_dir, "linux", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     ASSERT_TRUE(patch_result.success) << patch_result.error;
 
     std::ifstream log_file(log_path);
@@ -2127,10 +2131,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_MacOsUsesInstallNameToolForMachO) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "macosx", tools_dir));
+    const auto ctx = make_context(install_dir, "macosx", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "1 1 0");
 
@@ -2193,10 +2198,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_MacOsAddRpathFailureCountsAsFailed) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "macosx", tools_dir));
+    const auto ctx = make_context(install_dir, "macosx", tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "1 0 1");
 
@@ -2241,10 +2247,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_MacOsMissingToolSkipsGracefully) {
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
 
-    auto hook_result = exec->run_hook(HookType::Install, make_context(install_dir, "macosx", empty_tools_dir));
+    const auto ctx = make_context(install_dir, "macosx", empty_tools_dir);
+    auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
 
-    auto patch_result = exec->apply_elfpatch_auto();
+    auto patch_result = exec->apply_elfpatch_auto(ctx);
     EXPECT_TRUE(patch_result.success) << patch_result.error;
     EXPECT_EQ(patch_result.output, "0 0 0");
 
@@ -4025,4 +4032,48 @@ TEST(ExecutionBoundaryTest, MovingADeferredExecutorRetainsTheWorkerAndHookLogCon
     EXPECT_NE(log.find("worker captured this"), std::string::npos);
     EXPECT_TRUE(moved.has_hook(HookType::Install));
     fs::remove_all(temp);
+}
+
+// A program by its startable file, its format and its runner (libxpkg 0.0.70,
+// spec §7): the three fields reach the host as written; the host expands
+// ${arch} and resolves the runner.
+TEST(ExecutorTest, XvmAdd_CarriesFileFormatAndRunner) {
+    auto dir = fs::temp_directory_path() / "libxpkg_file_format_runner";
+    fs::remove_all(dir);
+    auto ops = ops_from_config(dir,
+        "    xvm.add(\"gitany\", { file = \"lib/${arch}/gitany.oke\", format = \"ok\",\n"
+        "                         runner = \"xim:okrun>=0.7.1\" })\n"
+        "    xvm.add(\"tool\", { bindir = \"bin\" })");
+    ASSERT_EQ(ops.size(), 2u);
+    EXPECT_EQ(ops[0].file, "lib/${arch}/gitany.oke");
+    EXPECT_EQ(ops[0].format, "ok");
+    EXPECT_EQ(ops[0].runner, "xim:okrun>=0.7.1");
+    EXPECT_TRUE(ops[1].file.empty());
+    EXPECT_TRUE(ops[1].format.empty()) << "absent: the native format";
+    EXPECT_TRUE(ops[1].runner.empty());
+    fs::remove_all(dir);
+}
+
+TEST(ExecutorTest, XvmAdd_FileFormatRunnerThatDoNotFitFail) {
+    auto dir = fs::temp_directory_path() / "libxpkg_file_format_runner_bad";
+    for (const char* body : {
+             "    xvm.add(\"t\", { file = \"/abs/t\" })",
+             "    xvm.add(\"t\", { file = \"../t\" })",
+             "    xvm.add(\"t\", { file = \"bin/t\", bindir = \"bin\" })",
+             "    xvm.add(\"t\", { file = \"t.oke\", format = \"OK\" })",
+             "    xvm.add(\"t\", { file = \"t\", format = \"native\" })",
+             "    xvm.add(\"t\", { file = \"t.oke\", runner = \"xim:okrun\" })",
+         }) {
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        auto pkg = dir / "bad.lua";
+        std::ofstream(pkg) << "package = { spec = \"1\", name = \"bad\", xpm = { linux = { [\"1.0.0\"] = {} } } }\n"
+                              "import(\"xim.libxpkg.xvm\")\nfunction config()\n" << body << "\n    return true\nend\n";
+        auto exec = create_executor(pkg.string());
+        ASSERT_TRUE(exec.has_value());
+        auto hook = exec->run_hook(HookType::Config, make_context(dir, "linux"));
+        EXPECT_FALSE(hook.success) << body;
+        EXPECT_NE(hook.error.find("xvm.add"), std::string::npos) << hook.error;
+    }
+    fs::remove_all(dir);
 }

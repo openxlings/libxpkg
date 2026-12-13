@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <cstdlib>
+#include <mutex>
 #include "support/min_elf.hpp"
 import std;
 import mcpplibs.xpkg;
@@ -560,6 +561,56 @@ TEST(ExecutorTest, ApplyElfpatchAuto_WindowsSkipsPatching) {
     fs::remove_all(temp_dir);
 }
 
+// An ELF port for the cases that read what elfpatch asked of the host: it
+// writes nothing, logs every change in the words patchelf's flags had
+// (`patchelf --set-rpath <dirs> [--force-rpath] <file>`), and keeps what was
+// written so the interposer's read-back sees it. `has_interpreter` says which
+// files have a PT_INTERP, `needed_of` the libraries of a file nobody wrote.
+struct LoggedElf {
+    fs::path log;
+    std::function<bool(const fs::path&)> has_interpreter = [](const fs::path&) { return false; };
+    std::function<std::vector<std::string>(const fs::path&)> needed_of = [](const fs::path&) { return std::vector<std::string>{}; };
+    std::map<std::string, ElfFacts> written;
+    std::mutex lock;
+
+    ElfFacts facts_of(const fs::path& file) {
+        if (auto it = written.find(file.string()); it != written.end()) return it->second;
+        ElfFacts facts;
+        if (has_interpreter(file)) facts.interpreter = "/lib64/ld-linux-x86-64.so.2";
+        facts.needed = needed_of(file);
+        facts.machine = 62;
+        facts.bits = 64;
+        return facts;
+    }
+
+    HostPorts ports() {
+        HostPorts out;
+        out.elf.read = [this](const fs::path& file) -> std::expected<ElfFacts, std::string> {
+            std::lock_guard guard(lock);
+            return facts_of(file);
+        };
+        out.elf.edit = [this](const fs::path& file, const ElfEdits& e) -> std::expected<std::string, std::string> {
+            std::lock_guard guard(lock);
+            auto facts = facts_of(file);
+            std::ofstream line(log, std::ios::app);
+            if (e.rpath && e.rpath->mode != ElfRpath::Mode::keep) {
+                line << "patchelf --set-rpath " << e.rpath->value << (e.rpath->force_rpath ? " --force-rpath " : " ") << file.string() << "\n";
+                (e.rpath->force_rpath ? facts.rpath : facts.runpath) = e.rpath->value;
+            }
+            if (e.rpath && e.rpath->shrink) line << "patchelf --shrink-rpath " << file.string() << "\n";
+            if (e.soname) { line << "patchelf --set-soname " << *e.soname << " " << file.string() << "\n"; facts.soname = *e.soname; }
+            for (const auto& name : e.add_needed) {
+                line << "patchelf --add-needed " << name << " " << file.string() << "\n";
+                facts.needed.insert(facts.needed.begin(), name);
+            }
+            if (e.interpreter) { line << "patchelf --set-interpreter " << *e.interpreter << " " << file.string() << "\n"; facts.interpreter = *e.interpreter; }
+            written[file.string()] = facts;
+            return "in-place";
+        };
+        return out;
+    }
+};
+
 TEST(ExecutorTest, ApplyElfpatchAuto_LinuxUsesPatchelfForElf) {
 #ifdef _WIN32
     GTEST_SKIP() << "Linux tool emulation test is POSIX-specific";
@@ -575,10 +626,6 @@ TEST(ExecutorTest, ApplyElfpatchAuto_LinuxUsesPatchelfForElf) {
 
     fs::create_directories(tools_dir);
     fs::create_directories(lib_dir);
-
-    write_executable_script(tools_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n");
 
     {
         std::ofstream binary(binary_path, std::ios::binary);
@@ -598,12 +645,11 @@ TEST(ExecutorTest, ApplyElfpatchAuto_LinuxUsesPatchelfForElf) {
                "    return true\n"
                "end\n");
 
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
 
+    LoggedElf logged{log_path};
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
+    exec->set_host_ports(logged.ports());
 
     const auto ctx = make_context(install_dir, "linux", tools_dir);
     auto hook_result = exec->run_hook(HookType::Install, ctx);
@@ -625,7 +671,7 @@ TEST(ExecutorTest, ApplyElfpatchAuto_LinuxUsesPatchelfForElf) {
 // The tag an executable's search path is stamped in decides whether the
 // graphics stack works, and it is one decision that must be made in one place.
 //
-// `patchelf --set-rpath` writes DT_RUNPATH by default. DT_RUNPATH is consulted
+// A search path is written as DT_RUNPATH by default. DT_RUNPATH is consulted
 // only for the object carrying it; DT_RPATH is consulted for every dlopen
 // anywhere in the process. The graphics stack's load chain is three to four
 // dlopens deep -- glvnd dlopens a vendor, the vendor dlopens its external
@@ -664,13 +710,6 @@ TEST(ExecutorTest, ApplyElfpatchAuto_ForcesRpathOnExecutablesOnly) {
 
     // The stub answers --print-interpreter by filename, so the test drives the
     // real predicate rather than asserting on a hardcoded branch.
-    write_executable_script(tools_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n"
-                            "if [ \"$1\" = \"--print-interpreter\" ]; then\n"
-                            "  case \"$2\" in *demo-exe*) echo /lib64/ld-linux-x86-64.so.2 ;; esac\n"
-                            "fi\n"
-                            "exit 0\n");
 
     auto write_elf = [](const fs::path& p) {
         std::ofstream f(p, std::ios::binary);
@@ -692,12 +731,12 @@ TEST(ExecutorTest, ApplyElfpatchAuto_ForcesRpathOnExecutablesOnly) {
                "    return true\n"
                "end\n");
 
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
 
+    LoggedElf logged{log_path};
+    logged.has_interpreter = [](const fs::path& f) { return f.filename().string().find("demo-exe") != std::string::npos; };
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
+    exec->set_host_ports(logged.ports());
 
     const auto ctx = make_context(install_dir, "linux", tools_dir);
     auto hook_result = exec->run_hook(HookType::Install, ctx);
@@ -741,7 +780,7 @@ TEST(ExecutorTest, ApplyElfpatchAuto_ForcesRpathOnExecutablesOnly) {
 }
 
 
-// libxpkg#43. Three kinds of file are never handed to patchelf, whatever the
+// libxpkg#43. Three kinds of file are never handed to the ELF writer, whatever the
 // scan finds: one with neither PT_INTERP nor DT_NEEDED (static-pie; writing an
 // RPATH into one made it exit 139 before main), one built for another machine
 // than the loader being written, and one the recipe named in `skip`. What IS
@@ -764,13 +803,6 @@ TEST(ExecutorTest, ElfpatchGate_LeavesStaticForeignAndSkippedFilesAlone) {
     const fs::path pkg_path = temp_dir / "elfpatch-gate.lua";
 
     fs::create_directories(tools_dir);
-    write_executable_script(tools_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n"
-                            "if [ \"$1\" = \"--print-interpreter\" ]; then\n"
-                            "  case \"$2\" in *app*|*skipme*) echo /lib64/ld-linux-x86-64.so.2 ;; esac\n"
-                            "fi\n"
-                            "exit 0\n");
 
     write_min_elf64(loader, kX86_64, /*interp=*/false, /*needed=*/0);
     write_min_elf64(install_dir / "bin" / "app", kX86_64, true, 1);
@@ -789,12 +821,12 @@ TEST(ExecutorTest, ElfpatchGate_LeavesStaticForeignAndSkippedFilesAlone) {
                "    return true\n"
                "end\n");
 
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
 
+    LoggedElf logged{log_path};
+    logged.has_interpreter = [](const fs::path& f) { const auto n = f.generic_string(); return n.find("app") != std::string::npos || n.find("skipme") != std::string::npos; };
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
+    exec->set_host_ports(logged.ports());
 
     const auto ctx = make_context(install_dir, "linux", tools_dir);
     auto hook_result = exec->run_hook(HookType::Install, ctx);
@@ -845,10 +877,6 @@ TEST(ExecutorTest, ElfpatchGate_ScanLimitsTheWalk) {
     const fs::path pkg_path = temp_dir / "elfpatch-scan.lua";
 
     fs::create_directories(tools_dir);
-    write_executable_script(tools_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n"
-                            "exit 0\n");
 
     write_min_elf64(loader, kX86_64, false, 0);
     write_min_elf64(install_dir / "lib" / "libin.so", kX86_64, false, 1);
@@ -863,12 +891,11 @@ TEST(ExecutorTest, ElfpatchGate_ScanLimitsTheWalk) {
                "    return true\n"
                "end\n");
 
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
 
+    LoggedElf logged{log_path};
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
+    exec->set_host_ports(logged.ports());
     const auto ctx = make_context(install_dir, "linux", tools_dir);
     auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
@@ -923,22 +950,9 @@ TEST(ExecutorTest, HostLinkInterposer_ShapeIsAssertedNotAssumed) {
     fs::create_directories(libdir);
     fs::create_directories(tools);
 
-    // A fake patchelf that records its arguments and answers the three
-    // --print-* queries from what it was told to set. That is enough to prove
-    // the call sequence and that the result is CHECKED; whether real patchelf
-    // writes a valid ELF is real patchelf's business.
-    write_executable_script(tools / "patchelf",
-        "#!/bin/sh\n"
-        "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n"
-        "case \"$1\" in\n"
-        "  --set-soname) echo \"$2\" > \"$ELFPATCH_STATE.soname\" ;;\n"
-        "  --add-needed) echo \"$2\" >> \"$ELFPATCH_STATE.needed\" ;;\n"
-        "  --set-rpath)  echo \"$2\" > \"$ELFPATCH_STATE.rpath\" ;;\n"
-        "  --print-soname) cat \"$ELFPATCH_STATE.soname\" 2>/dev/null ;;\n"
-        "  --print-needed) cat \"$ELFPATCH_STATE.needed\" 2>/dev/null ;;\n"
-        "  --print-rpath)  cat \"$ELFPATCH_STATE.rpath\"  2>/dev/null ;;\n"
-        "esac\n"
-        "exit 0\n");
+    // A logged ELF port keeps what it was told to set and reads it back. That
+    // is enough to prove the call sequence and that the result is CHECKED;
+    // whether a host's writer writes a valid ELF is the host's business.
 
     write_text(stub, "\x7f" "ELF-stub-placeholder\n");
     write_text(vendor, "\x7f" "ELF-vendor-placeholder\n");
@@ -956,13 +970,11 @@ TEST(ExecutorTest, HostLinkInterposer_ShapeIsAssertedNotAssumed) {
         "    return true\n"
         "end\n");
 
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
-    ScopedEnvVar st_env("ELFPATCH_STATE", (temp_dir / "state").string());
 
+    LoggedElf logged{log_path};
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
+    exec->set_host_ports(logged.ports());
     auto ctx = make_context(install_dir, "linux", tools);
     auto hook_result = exec->run_hook(HookType::Install, ctx);
     ASSERT_TRUE(hook_result.success) << hook_result.error;
@@ -1064,26 +1076,9 @@ TEST(ExecutorTest, HostLinkInterposer_ReportsAnUnservedVendorClosure) {
     // other is not. A fraction, so a pass cannot be produced by an empty list.
     write_text(served / "libserved.so.1", "x\n");
 
-    // A fake patchelf that answers --print-needed differently for the VENDOR
-    // than for the object under construction. The previous fake could not tell
-    // them apart, which is exactly why this check could not have been tested
-    // with it.
-    write_executable_script(tools / "patchelf",
-        "#!/bin/sh\n"
-        "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n"
-        "case \"$1\" in\n"
-        "  --set-soname) echo \"$2\" > \"$ELFPATCH_STATE.soname\" ;;\n"
-        "  --add-needed) echo \"$2\" >> \"$ELFPATCH_STATE.needed\" ;;\n"
-        "  --set-rpath)  echo \"$2\" > \"$ELFPATCH_STATE.rpath\" ;;\n"
-        "  --print-soname) cat \"$ELFPATCH_STATE.soname\" 2>/dev/null ;;\n"
-        "  --print-needed)\n"
-        "     case \"$2\" in\n"
-        "       *libFAKE_vendor.so.550) printf 'libserved.so.1\\nlibmissing.so.7\\n' ;;\n"
-        "       *) cat \"$ELFPATCH_STATE.needed\" 2>/dev/null ;;\n"
-        "     esac ;;\n"
-        "  --print-rpath)  cat \"$ELFPATCH_STATE.rpath\"  2>/dev/null ;;\n"
-        "esac\n"
-        "exit 0\n");
+    // A logged port that answers the VENDOR's libraries differently from those
+    // of the object under construction: a fake that could not tell them apart
+    // could not test this check.
 
     write_text(stub, "\x7f" "ELF-stub-placeholder\n");
     write_text(vendor, "\x7f" "ELF-vendor-placeholder\n");
@@ -1103,13 +1098,12 @@ TEST(ExecutorTest, HostLinkInterposer_ReportsAnUnservedVendorClosure) {
         "    return true\n"
         "end\n");
 
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", (temp_dir / "log.txt").string());
-    ScopedEnvVar st_env("ELFPATCH_STATE", (temp_dir / "state").string());
 
+    LoggedElf logged{temp_dir / "log.txt"};
+    logged.needed_of = [](const fs::path& f) { return f.filename() == "libFAKE_vendor.so.550" ? std::vector<std::string>{"libserved.so.1", "libmissing.so.7"} : std::vector<std::string>{}; };
     auto exec = create_executor(pkg_path);
     ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
+    exec->set_host_ports(logged.ports());
     auto ctx = make_context(install_dir, "linux", tools);
     auto hook_result = exec->run_hook(HookType::Install, ctx);
     // The install SUCCEEDS -- the unresolved entry is reported, not fatal.
@@ -1838,244 +1832,6 @@ TEST(ExecutorTest, RelocateBuildPaths_FailsWhenAMarkerIsMissing) {
     EXPECT_FALSE(hook_result.success)
         << "relocation without a marker would rewrite any absolute path in "
            "the payload, including legitimate references to /usr";
-
-    fs::remove_all(temp_dir);
-}
-
-// patchelf is what stamps INTERP and RPATH onto every payload we ship, so
-// "which patchelf" decides what our artifacts look like -- versions differ in
-// how they grow the dynamic segment and in --force-rpath semantics.
-//
-// It used to be decided by a mutable view: subos/<name>/bin first, then the
-// home's bin, then /usr/bin, then PATH, with the payload not a candidate at
-// all. Every one of those resolves to the same file in the default
-// configuration, which is why it survived -- the answers agree by coincidence
-// until a second home, a second version, or a host install exists.
-//
-// Two patchelf binaries here, distinguishable only by what they log. The
-// payload one is not on PATH and not in bin_dir; the view one is both. If the
-// payload does not win, the assertion below fails on the marker.
-// See the architecture proposal's R6 (internal consumers bind the payload).
-TEST(ExecutorTest, FindTool_PrefersPayloadOverViewAndHost) {
-#ifdef _WIN32
-    GTEST_SKIP() << "Tool emulation test is POSIX-specific";
-#endif
-
-    const fs::path temp_dir = make_temp_dir("libxpkg-findtool-payload-");
-    const fs::path store = temp_dir / "xpkgs";
-    const fs::path payload_bin = store / "xim-x-patchelf" / "0.18.0" / "bin";
-    const fs::path view_dir = temp_dir / "tools";
-    const fs::path install_dir = store / "xim-x-findtool" / "1.0.0";
-    const fs::path lib_dir = install_dir / "lib";
-    const fs::path log_path = temp_dir / "tool.log";
-    const fs::path pkg_path = temp_dir / "findtool.lua";
-    const fs::path binary_path = install_dir / "demo-bin";
-
-    fs::create_directories(payload_bin);
-    fs::create_directories(view_dir);
-    fs::create_directories(lib_dir);
-
-    write_executable_script(payload_bin / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'PAYLOAD %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n");
-    write_executable_script(view_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'VIEW %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n");
-
-    {
-        std::ofstream binary(binary_path, std::ios::binary);
-        ASSERT_TRUE(binary.good());
-        const unsigned char magic[] = {0x7f, 'E', 'L', 'F', 0, 0, 0, 0};
-        binary.write(reinterpret_cast<const char*>(magic), sizeof(magic));
-    }
-    fs::permissions(binary_path,
-                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec,
-                    fs::perm_options::replace);
-
-    write_text(pkg_path,
-               "package = { spec = \"1\", name = \"findtool\", xpm = { linux = { [\"latest\"] = { ref = \"1.0.0\" }, [\"1.0.0\"] = { url = \"https://example.com/demo.tar.gz\", sha256 = \"0\" } } } }\n"
-               "local elfpatch = import(\"xim.libxpkg.elfpatch\")\n"
-               "function install()\n"
-               "    elfpatch.auto({ enable = true })\n"
-               "    return true\n"
-               "end\n");
-
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", view_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
-
-    auto exec = create_executor(pkg_path);
-    ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
-
-    auto ctx = make_context(install_dir, "linux", view_dir);
-    ctx.xpkg_dir = store;
-    auto hook_result = exec->run_hook(HookType::Install, ctx);
-    ASSERT_TRUE(hook_result.success) << hook_result.error;
-
-    auto patch_result = exec->apply_elfpatch_auto(ctx);
-    EXPECT_TRUE(patch_result.success) << patch_result.error;
-
-    std::ifstream log_file(log_path);
-    std::ostringstream log_buffer;
-    log_buffer << log_file.rdbuf();
-    const std::string log = log_buffer.str();
-
-    EXPECT_NE(log.find("PAYLOAD"), std::string::npos)
-        << "the payload patchelf never ran; log was:\n" << log;
-    EXPECT_EQ(log.find("VIEW"), std::string::npos)
-        << "the view's patchelf ran even though a payload exists. The tool that "
-           "stamps INTERP and RPATH must not be selected by a mutable view.\n"
-           "log was:\n" << log;
-
-    fs::remove_all(temp_dir);
-}
-
-// The other half of the contract: with no payload in the store, the view is
-// still usable. A home whose store predates this change has to keep working --
-// the change is which answer WINS, not the removal of the others.
-TEST(ExecutorTest, FindTool_FallsBackToViewWhenNoPayloadExists) {
-#ifdef _WIN32
-    GTEST_SKIP() << "Tool emulation test is POSIX-specific";
-#endif
-
-    const fs::path temp_dir = make_temp_dir("libxpkg-findtool-fallback-");
-    const fs::path store = temp_dir / "xpkgs";
-    const fs::path view_dir = temp_dir / "tools";
-    const fs::path install_dir = store / "xim-x-findtool" / "1.0.0";
-    const fs::path lib_dir = install_dir / "lib";
-    const fs::path log_path = temp_dir / "tool.log";
-    const fs::path pkg_path = temp_dir / "findtool.lua";
-    const fs::path binary_path = install_dir / "demo-bin";
-
-    fs::create_directories(view_dir);
-    fs::create_directories(lib_dir);
-
-    write_executable_script(view_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "printf 'VIEW %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n");
-
-    {
-        std::ofstream binary(binary_path, std::ios::binary);
-        ASSERT_TRUE(binary.good());
-        const unsigned char magic[] = {0x7f, 'E', 'L', 'F', 0, 0, 0, 0};
-        binary.write(reinterpret_cast<const char*>(magic), sizeof(magic));
-    }
-    fs::permissions(binary_path,
-                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec,
-                    fs::perm_options::replace);
-
-    write_text(pkg_path,
-               "package = { spec = \"1\", name = \"findtool\", xpm = { linux = { [\"latest\"] = { ref = \"1.0.0\" }, [\"1.0.0\"] = { url = \"https://example.com/demo.tar.gz\", sha256 = \"0\" } } } }\n"
-               "local elfpatch = import(\"xim.libxpkg.elfpatch\")\n"
-               "function install()\n"
-               "    elfpatch.auto({ enable = true })\n"
-               "    return true\n"
-               "end\n");
-
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", view_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
-
-    auto exec = create_executor(pkg_path);
-    ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
-
-    auto ctx = make_context(install_dir, "linux", view_dir);
-    ctx.xpkg_dir = store;
-    auto hook_result = exec->run_hook(HookType::Install, ctx);
-    ASSERT_TRUE(hook_result.success) << hook_result.error;
-
-    auto patch_result = exec->apply_elfpatch_auto(ctx);
-    EXPECT_TRUE(patch_result.success) << patch_result.error;
-
-    std::ifstream log_file(log_path);
-    std::ostringstream log_buffer;
-    log_buffer << log_file.rdbuf();
-    const std::string log = log_buffer.str();
-    EXPECT_NE(log.find("VIEW"), std::string::npos)
-        << "no payload and no view means no patching at all; log was:\n" << log;
-
-    fs::remove_all(temp_dir);
-}
-
-// Regression: patchelf 0.18.0 corrupts compact ELFs (e.g. ninja 1.12.1
-// at 273 KB) when --set-interpreter runs before --set-rpath. The interp
-// op extends PT_LOAD and shifts the dynamic section; the subsequent
-// rpath op operates on stale offsets and writes through DT_NEEDED,
-// segfaulting the binary at execve+1. Workaround: rpath must run first,
-// interp second. See docs/plans/2026-05-03-patchelf-order-bug-analysis.md.
-TEST(ExecutorTest, ApplyElfpatchAuto_LinuxRpathBeforeInterpreter) {
-#ifdef _WIN32
-    GTEST_SKIP() << "Linux tool emulation test is POSIX-specific";
-#endif
-
-    const fs::path temp_dir = make_temp_dir("libxpkg-elfpatch-order-");
-    const fs::path tools_dir = temp_dir / "tools";
-    const fs::path install_dir = temp_dir / "install";
-    const fs::path lib_dir = install_dir / "lib";
-    const fs::path log_path = temp_dir / "tool.log";
-    const fs::path pkg_path = temp_dir / "elfpatch-order.lua";
-    const fs::path binary_path = install_dir / "demo-bin";
-
-    fs::create_directories(tools_dir);
-    fs::create_directories(lib_dir);
-
-    // Fake patchelf logs every invocation; --print-interpreter returns
-    // a non-empty string so _has_pt_interp treats the file as having
-    // PT_INTERP (we want to exercise both ops on the same file).
-    write_executable_script(tools_dir / "patchelf",
-                            "#!/bin/sh\n"
-                            "if [ \"$1\" = \"--print-interpreter\" ]; then\n"
-                            "  echo /lib64/ld-linux-x86-64.so.2\n"
-                            "  exit 0\n"
-                            "fi\n"
-                            "printf 'patchelf %s\\n' \"$*\" >> \"$ELFPATCH_LOG\"\n");
-
-    {
-        std::ofstream binary(binary_path, std::ios::binary);
-        ASSERT_TRUE(binary.good());
-        const unsigned char magic[] = {0x7f, 'E', 'L', 'F', 0, 0, 0, 0};
-        binary.write(reinterpret_cast<const char*>(magic), sizeof(magic));
-    }
-    fs::permissions(binary_path,
-                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec,
-                    fs::perm_options::replace);
-
-    write_text(pkg_path,
-               "package = { spec = \"1\", name = \"elfpatch-order\", xpm = { linux = { [\"latest\"] = { ref = \"1.0.0\" }, [\"1.0.0\"] = { url = \"https://example.com/demo.tar.gz\", sha256 = \"0\" } } } }\n"
-               "local elfpatch = import(\"xim.libxpkg.elfpatch\")\n"
-               "function install()\n"
-               // explicit interpreter so we bypass _resolve_loader's "subos"
-               // default (the system probe fails in this hermetic test env);
-               // we just need both --set-rpath and --set-interpreter to fire.
-               "    elfpatch.auto({ enable = true, interpreter = \"/lib64/ld-linux-x86-64.so.2\" })\n"
-               "    return true\n"
-               "end\n");
-
-    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
-    ScopedEnvVar path_env("PATH", tools_dir.string() + ":" + original_path);
-    ScopedEnvVar log_env("ELFPATCH_LOG", log_path.string());
-
-    auto exec = create_executor(pkg_path);
-    ASSERT_TRUE(exec.has_value()) << (exec ? "" : exec.error());
-
-    const auto ctx = make_context(install_dir, "linux", tools_dir);
-    auto hook_result = exec->run_hook(HookType::Install, ctx);
-    ASSERT_TRUE(hook_result.success) << hook_result.error;
-    auto patch_result = exec->apply_elfpatch_auto(ctx);
-    ASSERT_TRUE(patch_result.success) << patch_result.error;
-
-    std::ifstream log_file(log_path);
-    std::ostringstream log_buffer;
-    log_buffer << log_file.rdbuf();
-    const std::string log = log_buffer.str();
-
-    auto rpath_pos  = log.find("--set-rpath");
-    auto interp_pos = log.find("--set-interpreter");
-    ASSERT_NE(rpath_pos,  std::string::npos) << "expected --set-rpath in log; got:\n" << log;
-    ASSERT_NE(interp_pos, std::string::npos) << "expected --set-interpreter in log; got:\n" << log;
-    EXPECT_LT(rpath_pos, interp_pos)
-        << "--set-rpath must be invoked BEFORE --set-interpreter to avoid "
-           "patchelf 0.18.0's compact-ELF corruption bug. Log:\n" << log;
 
     fs::remove_all(temp_dir);
 }

@@ -111,7 +111,7 @@ graph TD
 
 #### elfpatch 的自动 patch 不碰哪些文件（0.0.59）
 
-不管是自动路径还是 `elfpatch.set{...}`，下面三类文件都计入结果的 `skipped`，不交给 patchelf：
+不管是自动路径还是 `elfpatch.set{...}`，下面三类文件都计入结果的 `skipped`，不交给宿主的 ELF 写入端口（`elf`）：
 
 | 文件 | 判定依据 | 原因 |
 |------|----------|------|

@@ -257,6 +257,53 @@ struct XvmOp {
     std::vector<std::pair<std::string, std::string>> envs; // environment variables
 };
 
+// What a host reads of an ELF file (libxpkg 0.0.73): the loader's fields.
+struct ElfFacts {
+    std::string interpreter;                 // empty: it chooses no loader
+    std::optional<std::string> soname;
+    std::vector<std::string> needed;         // in order
+    std::optional<std::string> rpath;        // DT_RPATH
+    std::optional<std::string> runpath;      // DT_RUNPATH
+    std::uint16_t machine { 0 };             // e_machine
+    int bits { 0 };                          // 32 or 64
+    bool ok_image { false };                 // an ok image: read, never written
+};
+
+// A search path's change: `set` or `add` directories joined by ':', `remove`,
+// or `keep` what the file has; `shrink` then keeps only the directories that
+// hold a library the file needs; `force_rpath` writes DT_RPATH, else DT_RUNPATH.
+struct ElfRpath {
+    enum class Mode { set, add, remove, keep };
+    Mode mode { Mode::set };
+    std::string value;
+    bool force_rpath { false };
+    bool shrink { false };
+};
+
+// Every change asked of one file, made in one write.
+struct ElfEdits {
+    std::optional<std::string> interpreter;
+    std::optional<ElfRpath> rpath;
+    std::optional<std::string> soname;
+    std::vector<std::string> add_needed;     // before the present ones, in this order
+    std::vector<std::string> remove_needed;
+    std::vector<std::pair<std::string, std::string>> replace_needed;   // from, to
+};
+
+// The ELF reads and writes a host lends (design 2026-12-14, E13). A write is
+// all or nothing: the file is as it was when it fails.
+struct ElfPort {
+    // The facts of a file, or why they cannot be read.
+    std::function<std::expected<ElfFacts, std::string>(const fs::path& file)> read;
+    // The changes made to a file: how it changed ("unchanged", "in-place" or
+    // "new-segment"), or why nothing was.
+    std::function<std::expected<std::string, std::string>(const fs::path& file, const ElfEdits& edits)> edit;
+    // Many files at once, which a host may run in parallel; one answer each, in
+    // order. Absent: one by one with `edit`.
+    std::function<std::vector<std::expected<std::string, std::string>>(
+        std::span<const std::pair<fs::path, ElfEdits>> jobs)> edit_many;
+};
+
 // What a host lends the hooks it runs, as functions (design 2026-11-27 §9.7).
 // libxpkg carries no implementation of them; a call to a port the host did
 // not give is an error of that call, named.
@@ -266,6 +313,9 @@ struct HostPorts {
     // with fewer components is an error, never dropped. An error message, or
     // nothing when done.
     std::function<std::optional<std::string>(const fs::path& archive, const fs::path& dir, int strip)> extract;
+    // Read and write ELF files: `elf.read`, `elf.edit`, `elf.edit_many`, and
+    // what `elfpatch` writes with (libxpkg 0.0.73).
+    ElfPort elf;
 };
 
 struct InstallRequest {
@@ -1093,6 +1143,201 @@ int lua_extract(lua_State* L) {
     return 1;
 }
 
+// ---- The ELF port a hook reaches: elf.read, elf.edit, elf.edit_many (0.0.73) ----
+
+// The edits a table states, or why it is not one:
+//   { interpreter = path, soname = name,
+//     rpath = { set = "a:b" | add = "c" | remove = true, shrink = true, kind = "rpath" | "runpath" },
+//     needed = { add = {...}, remove = {...}, replace = { old = new } } }
+std::expected<mcpplibs::xpkg::ElfEdits, std::string> read_elf_edits(lua_State* L, int index) {
+    using namespace mcpplibs::xpkg;
+    index = lua_absindex(L, index);
+    if (lua_type(L, index) != LUA_TTABLE) return std::unexpected("the changes are a table");
+    ElfEdits edits;
+    const auto text = [&](int at) -> std::optional<std::string> {
+        if (lua_type(L, at) == LUA_TSTRING) return std::string(lua_tostring(L, at));
+        return std::nullopt;
+    };
+    const auto strings = [&](int at, std::vector<std::string>& out) -> bool {
+        if (lua_type(L, at) != LUA_TTABLE) return false;
+        const auto n = static_cast<lua_Integer>(lua_rawlen(L, at));
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_rawgeti(L, at, i);
+            const auto item = text(-1);
+            lua_pop(L, 1);
+            if (!item) return false;
+            out.push_back(*item);
+        }
+        return true;
+    };
+    // Each failure leaves the traversal's key and value on the stack; the caller of this
+    // function owns neither, so they are dropped here.
+    const auto refuse = [&](std::string why) -> std::unexpected<std::string> {
+        lua_pop(L, 2);
+        return std::unexpected(std::move(why));
+    };
+    for (lua_pushnil(L); lua_next(L, index) != 0; lua_pop(L, 1)) {
+        if (lua_type(L, -2) != LUA_TSTRING) return refuse("the changes are named fields");
+        const std::string key = lua_tostring(L, -2);
+        const int value = lua_gettop(L);
+        if (key == "file") continue;   // an item of edit_many names its file beside the changes
+        if (key == "interpreter" || key == "soname") {
+            auto word = text(value);
+            if (!word || word->empty()) return refuse(key + " is a string");
+            (key == "interpreter" ? edits.interpreter : edits.soname) = *word;
+        } else if (key == "rpath") {
+            if (lua_type(L, value) != LUA_TTABLE) return refuse("rpath is a table: { set = ... }");
+            ElfRpath rpath;
+            int ops = 0;
+            for (lua_pushnil(L); lua_next(L, value) != 0; lua_pop(L, 1)) {
+                const std::string field = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "";
+                if (field == "set" || field == "add") {
+                    const auto word = text(lua_gettop(L));
+                    if (!word) { lua_pop(L, 2); return refuse("rpath." + field + " is a string of directories joined by ':'"); }
+                    rpath.mode = field == "set" ? ElfRpath::Mode::set : ElfRpath::Mode::add;
+                    rpath.value = *word;
+                    ++ops;
+                } else if (field == "remove") {
+                    if (lua_toboolean(L, -1)) { rpath.mode = ElfRpath::Mode::remove; ++ops; }
+                } else if (field == "shrink") {
+                    rpath.shrink = lua_toboolean(L, -1) != 0;
+                } else if (field == "kind") {
+                    const auto word = text(lua_gettop(L));
+                    if (!word || (*word != "rpath" && *word != "runpath")) {
+                        lua_pop(L, 2);
+                        return refuse("rpath.kind is \"rpath\" or \"runpath\"");
+                    }
+                    rpath.force_rpath = *word == "rpath";
+                } else {
+                    lua_pop(L, 2);
+                    return refuse("rpath has no field '" + field + "'");
+                }
+            }
+            if (ops > 1) return refuse("rpath states one of set, add, remove");
+            if (ops == 0) {
+                if (!rpath.shrink) return refuse("rpath states one of set, add, remove, shrink");
+                rpath.mode = ElfRpath::Mode::keep;
+            }
+            edits.rpath = std::move(rpath);
+        } else if (key == "needed") {
+            if (lua_type(L, value) != LUA_TTABLE) return refuse("needed is a table: { add = ..., remove = ..., replace = ... }");
+            for (lua_pushnil(L); lua_next(L, value) != 0; lua_pop(L, 1)) {
+                const std::string field = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "";
+                const int at = lua_gettop(L);
+                bool good = true;
+                if (field == "add") good = strings(at, edits.add_needed);
+                else if (field == "remove") good = strings(at, edits.remove_needed);
+                else if (field == "replace" && lua_type(L, at) == LUA_TTABLE) {
+                    for (lua_pushnil(L); lua_next(L, at) != 0; lua_pop(L, 1)) {
+                        const auto to = text(-1);
+                        const auto from = lua_type(L, -2) == LUA_TSTRING ? std::optional<std::string>(lua_tostring(L, -2)) : std::nullopt;
+                        if (!to || !from) { good = false; lua_pop(L, 2); break; }
+                        edits.replace_needed.emplace_back(*from, *to);
+                    }
+                } else good = false;
+                if (!good) {
+                    lua_pop(L, 2);
+                    return refuse("needed." + field + " is not what it names: add and remove are lists of names, replace is { old = new }");
+                }
+            }
+        } else {
+            return refuse("there is no change '" + key + "'");
+        }
+    }
+    return edits;
+}
+
+std::string elf_message(std::string_view action, const fs::path& file, std::string_view why) {
+    return std::format("{} {}: {}", action, file.string(), why);
+}
+
+int elf_failure(lua_State* L, std::string_view action, const fs::path& file, std::string_view why) {
+    fsapi::push_error(L, elf_message(action, file, why));
+    return lua_error(L);
+}
+
+// elf.available() -> boolean: the host lent an ELF reader and writer. A name of the host's
+// (`elfpatch` asks it), not of a recipe's.
+int lua_elf_available(lua_State* L) {
+    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    lua_pushboolean(L, ports && ports->elf.read && ports->elf.edit);
+    return 1;
+}
+
+// elf.read(file) -> { interpreter, soname, needed, rpath, runpath, machine, bits, ok_image }
+int lua_elf_read(lua_State* L) {
+    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const fs::path file = luaL_checklstring(L, 1, nullptr);
+    if (!ports || !ports->elf.read) return elf_failure(L, "elf.read", file, "this host gives hooks no ELF reader");
+    auto facts = ports->elf.read(file);
+    if (!facts) return elf_failure(L, "elf.read", file, facts.error());
+    lua_createtable(L, 0, 8);
+    set_string_field(L, "interpreter", facts->interpreter);
+    if (facts->soname) set_string_field(L, "soname", *facts->soname);
+    if (facts->rpath) set_string_field(L, "rpath", *facts->rpath);
+    if (facts->runpath) set_string_field(L, "runpath", *facts->runpath);
+    lua_createtable(L, static_cast<int>(facts->needed.size()), 0);
+    for (std::size_t i = 0; i < facts->needed.size(); ++i) {
+        lua_pushstring(L, facts->needed[i].c_str());
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    lua_setfield(L, -2, "needed");
+    lua_pushinteger(L, facts->machine);
+    lua_setfield(L, -2, "machine");
+    lua_pushinteger(L, facts->bits);
+    lua_setfield(L, -2, "bits");
+    lua_pushboolean(L, facts->ok_image);
+    lua_setfield(L, -2, "ok_image");
+    return 1;
+}
+
+// elf.edit(file, changes) -> "unchanged" | "in-place" | "new-segment"
+int lua_elf_edit(lua_State* L) {
+    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const fs::path file = luaL_checklstring(L, 1, nullptr);
+    auto edits = read_elf_edits(L, 2);
+    if (!edits) return elf_failure(L, "elf.edit", file, edits.error());
+    if (!ports || !ports->elf.edit) return elf_failure(L, "elf.edit", file, "this host gives hooks no ELF writer");
+    auto way = ports->elf.edit(file, *edits);
+    if (!way) return elf_failure(L, "elf.edit", file, way.error());
+    lua_pushstring(L, way->c_str());
+    return 1;
+}
+
+// elf.edit_many({ { file = f, <changes> }, ... }) -> { { way = ... } | { error = ... }, ... }
+int lua_elf_edit_many(lua_State* L) {
+    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    luaL_checktype(L, 1, LUA_TTABLE);
+    if (!ports || !ports->elf.edit) return elf_failure(L, "elf.edit_many", "", "this host gives hooks no ELF writer");
+    std::vector<std::pair<fs::path, mcpplibs::xpkg::ElfEdits>> jobs;
+    const auto n = static_cast<lua_Integer>(lua_rawlen(L, 1));
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, i);
+        lua_getfield(L, -1, "file");
+        if (lua_type(L, -1) != LUA_TSTRING) return elf_failure(L, "elf.edit_many", "", "every item names its file");
+        const fs::path file = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        auto edits = read_elf_edits(L, -1);
+        if (!edits) return elf_failure(L, "elf.edit_many", file, edits.error());
+        lua_pop(L, 1);
+        jobs.emplace_back(file, std::move(*edits));
+    }
+    std::vector<std::expected<std::string, std::string>> ways;
+    if (ports->elf.edit_many) {
+        ways = ports->elf.edit_many(jobs);
+    } else {
+        for (const auto& [file, edits] : jobs) ways.push_back(ports->elf.edit(file, edits));
+    }
+    lua_createtable(L, static_cast<int>(ways.size()), 0);
+    for (std::size_t i = 0; i < ways.size() && i < jobs.size(); ++i) {
+        lua_createtable(L, 0, 1);
+        if (ways[i]) set_string_field(L, "way", *ways[i]);
+        else set_string_field(L, "error", elf_message("elf.edit", jobs[i].first, ways[i].error()));
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
 // One warning through the log module. Called with capture already installed,
 // so it lands in HookResult::output and not on the terminal.
 void warn_through_log_module(lua_State* L, const std::string& message) {
@@ -1295,6 +1540,17 @@ class PackageExecutor {
                 lua_setfield(L_, -2, "extract");
             }
             lua_pop(L_, 1);
+            // The hook interface's `elf` module: its names are always there, and
+            // a call the host gave no port for is an error of that call.
+            lua_createtable(L_, 0, 4);
+            for (const auto& [name, function] : {std::pair<const char*, lua_CFunction>{"read", detail::lua_elf_read},
+                                                 {"edit", detail::lua_elf_edit}, {"edit_many", detail::lua_elf_edit_many},
+                                                 {"available", detail::lua_elf_available}}) {
+                lua_pushlightuserdata(L_, ports_.get());
+                lua_pushcclosure(L_, function, 1);
+                lua_setfield(L_, -2, name);
+            }
+            lua_setfield(L_, -2, "elf");
         }
         lua_pop(L_, 1);
     }

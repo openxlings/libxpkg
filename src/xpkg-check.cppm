@@ -42,7 +42,19 @@ struct Finding {
 //   dropped        warning  a field the loader dropped (extensions, host_facts, runs, presents)
 //   runner-dep     error    a program's `runner` names a package the platform's deps do not
 //                           (libxpkg 0.0.70): the install plan learns of it before config() runs
+//   deps-min-client error   an entry with `deps` of its own, or one whose deps (its platform's or
+//                           its own) are written as tables, without a `min_client` of at least
+//                           kDepsMinClient: an older client reads neither (libxpkg 0.0.73)
+//   deps-on-alias  error    `deps` on an alias: an alias is what its `ref` names
+//   bind-on-build  error    `bind` on a build dependency: only runtime dependencies are bound
+//   bind-unknown   error    a `bind` that is neither "bound" nor "follow"
+//   constraint-without-at warning  a version constraint written without `@` (`xim:okrun>=0.7.1`),
+//                           which is read as before; write `xim:okrun@>=0.7.1`
 std::vector<Finding> check_recipe(const fs::path& recipe);
+
+// The oldest client that reads an entry's `deps` and a dependency written as a table
+// (libxpkg 0.0.73): what an entry using either states as its `min_client`.
+inline constexpr std::string_view kDepsMinClient = "2026.12.14.1";
 
 // The findings of every recipe under <index>/pkgs, keyed by the recipe's path,
 // and of the index's own declarations (its index-compat.json) under the key "".
@@ -108,6 +120,27 @@ std::string code_only(std::string_view text) { return recipe_code(text); }
 
 int line_of(std::string_view text, std::size_t at) {
     return 1 + static_cast<int>(std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(std::min(at, text.size())), '\n'));
+}
+
+// `have` is a client version at least `need` (dotted numbers, a missing part 0); empty is none.
+bool at_least(std::string_view have, std::string_view need) {
+    if (have.empty()) return false;
+    const auto parts = [](std::string_view text) {
+        std::vector<long> out;
+        for (const auto part : std::views::split(text, '.')) {
+            long n = 0;
+            for (const char c : std::string_view(part.begin(), part.end())) {
+                if (c < '0' || c > '9') break;
+                n = n * 10 + (c - '0');
+            }
+            out.push_back(n);
+        }
+        return out;
+    };
+    auto a = parts(have), b = parts(need);
+    a.resize(std::max(a.size(), b.size()));
+    b.resize(a.size());
+    return a >= b;
 }
 
 bool is_name_char(char c) {
@@ -352,6 +385,55 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
                             .message = "runner " + runner + " is not in the deps of " + platforms +
                                        ": add it there, so the install plan has it before config() runs",
                             .line = line_of(code, at) });
+    }
+    // Dependencies (0.0.73): entry `deps`, table items and their `bind`, constraints without `@`.
+    {
+        const auto without_at = [](const std::string& dep) {
+            return dep.find('@') == std::string::npos && dep.find_first_of("<>=^~") != std::string::npos;
+        };
+        std::set<std::string> flagged;
+        const auto check_list = [&](const std::vector<std::string>& list) {
+            for (const auto& dep : list)
+                if (without_at(dep) && flagged.insert(dep).second)
+                    out.push_back({ .code = "constraint-without-at", .severity = "warning",
+                                    .message = "the constraint of '" + dep + "' has no '@': write '" +
+                                               dep.substr(0, dep.find_first_of("<>=^~")) + "@" +
+                                               dep.substr(dep.find_first_of("<>=^~")) + "'" });
+        };
+        const auto check_binds = [&](const DepBinds& binds, const std::string& where) {
+            for (const auto& [dep, word] : binds.build)
+                out.push_back({ .code = "bind-on-build", .severity = "error",
+                                .message = "'" + dep + "' in the build deps of " + where + " has a bind: only runtime dependencies are bound" });
+            for (const auto* group : { &binds.runtime, &binds.build })
+                for (const auto& [dep, word] : *group)
+                    if (word != "bound" && word != "follow")
+                        out.push_back({ .code = "bind-unknown", .severity = "error",
+                                        .message = "bind = \"" + word + "\" on '" + dep + "' in " + where + " is neither \"bound\" nor \"follow\"" });
+        };
+        for (const auto& [platform, list] : pkg.xpm.runtime_deps) check_list(list);
+        for (const auto& [platform, list] : pkg.xpm.build_deps) check_list(list);
+        for (const auto& [platform, binds] : pkg.xpm.dep_binds) check_binds(binds, "xpm." + platform);
+        for (const auto& [platform, versions] : pkg.xpm.entries) {
+            const auto platformTables = [&] {
+                const auto it = pkg.xpm.dep_binds.find(platform);
+                return it != pkg.xpm.dep_binds.end() && (!it->second.runtime.empty() || !it->second.build.empty());
+            }();
+            for (const auto& [version, entry] : versions) {
+                const std::string where = "xpm." + platform + "[\"" + version + "\"]";
+                if (entry.deps_written && !entry.ref.empty())
+                    out.push_back({ .code = "deps-on-alias", .severity = "error",
+                                    .message = where + " is an alias and has deps: an alias is what its ref names" });
+                check_list(entry.runtime_deps);
+                check_list(entry.build_deps);
+                check_binds(entry.dep_binds, where);
+                const bool tables = platformTables || !entry.dep_binds.runtime.empty() || !entry.dep_binds.build.empty();
+                if ((entry.deps_written || tables) && entry.ref.empty() && !at_least(entry.min_client, kDepsMinClient))
+                    out.push_back({ .code = "deps-min-client", .severity = "error",
+                                    .message = where + (entry.deps_written ? " has deps of its own" : " has dependencies written as tables") +
+                                               " and no min_client of at least " + std::string(kDepsMinClient) +
+                                               ": an older client reads neither, and installs the wrong closure" });
+            }
+        }
     }
     if (spec3) {
         for (std::size_t at = code.find("function build"); at != std::string::npos; at = code.find("function build", at + 1)) {

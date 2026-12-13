@@ -67,6 +67,19 @@ const PlatformResource* find_entry(const PlatformMatrix& matrix,
                                    std::string_view platform,
                                    std::string_view version);
 
+// The dependencies of a version (libxpkg 0.0.73): the entry's `deps` where it
+// states them, by field, else the platform's (an `inherits` chain followed). A
+// dependency is its text (`name[@constraint]`); `binds` has every runtime one,
+// "bound" (the default) or "follow".
+struct ResolvedDeps {
+    std::vector<std::string> runtime;
+    std::vector<std::string> build;
+    std::unordered_map<std::string, std::string> binds;
+    bool from_entry = false;   // the entry stated at least one field
+};
+
+ResolvedDeps resolve_deps(const PlatformMatrix& matrix, std::string_view platform, std::string_view version);
+
 // The canonical architectures an entry enumerates; empty when it names none.
 std::set<std::string> entry_architectures(const PlatformResource& entry);
 
@@ -253,6 +266,32 @@ const PlatformResource* find_entry(const PlatformMatrix& matrix,
         key = found->second.ref;
     }
     return nullptr;
+}
+
+ResolvedDeps resolve_deps(const PlatformMatrix& matrix, std::string_view platform, std::string_view version) {
+    ResolvedDeps out;
+    const std::string key(platform);
+    if (const auto it = matrix.runtime_deps.find(key); it != matrix.runtime_deps.end()) out.runtime = it->second;
+    if (const auto it = matrix.build_deps.find(key); it != matrix.build_deps.end()) out.build = it->second;
+    DepBinds binds;
+    if (const auto it = matrix.dep_binds.find(key); it != matrix.dep_binds.end()) binds = it->second;
+    if (const auto* entry = find_entry(matrix, platform, version)) {
+        if (entry->runtime_deps_stated) {
+            out.runtime = entry->runtime_deps;
+            binds.runtime = entry->dep_binds.runtime;
+            out.from_entry = true;
+        }
+        if (entry->build_deps_stated) {
+            out.build = entry->build_deps;
+            binds.build = entry->dep_binds.build;
+            out.from_entry = true;
+        }
+    }
+    for (const auto& dep : out.runtime) {
+        const auto bound = binds.runtime.find(dep);
+        out.binds[dep] = bound != binds.runtime.end() && bound->second == "follow" ? "follow" : "bound";
+    }
+    return out;
 }
 
 std::set<std::string> entry_architectures(const PlatformResource& entry) {

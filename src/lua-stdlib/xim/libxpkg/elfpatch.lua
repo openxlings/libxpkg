@@ -54,7 +54,6 @@ end
 -- Xcode's, there is no xpkg that could provide them -- so for those the host
 -- is the correct source rather than a fallback, and using it is not reported.
 local _tool_provider = {
-    patchelf = "patchelf",
     readelf  = "binutils",
 }
 
@@ -73,12 +72,10 @@ local _tool_provider = {
 -- follows `xlings use`, and a shim reached through PATH re-enters xlings and
 -- anchors to whichever home owns the shim.
 --
--- This is not a stylistic preference. `patchelf` is the tool that stamps
--- INTERP and RPATH onto every payload we ship, and patchelf versions differ in
--- how they grow the dynamic segment and in `--force-rpath` semantics. Letting
--- a mutable view -- with a silent fallback to whatever `/usr/bin/patchelf` the
--- build machine happens to have -- decide which one runs means the shape of
--- our artifacts is decided by the environment rather than by us.
+-- This is not a stylistic preference. A tool that stamps what a payload's
+-- binaries are made of must not be whichever one the environment happens to
+-- have. (INTERP and RPATH are written by the host's own ELF writer since
+-- 0.0.73, `elf`; what is found here is readelf, otool, install_name_tool.)
 --
 -- The old order was 1) subos bin 2) home bin 3) /usr/bin 4) PATH, with the
 -- payload not a candidate at all. In the default configuration every one of
@@ -182,8 +179,8 @@ end
 -- every skip below needs positive evidence. That is also what keeps a caller's
 -- stand-in file (an ELF magic and nothing else) on the path it was written for.
 --
--- Read here rather than asked of patchelf: one open per file instead of a
--- process per question, and the same answer on a host whose patchelf is not
+-- Read here rather than asked of a tool: one open per file instead of a
+-- process per question, and the same answer on a host that has no such tool
 -- installed yet.
 local _PT_DYNAMIC = 2
 local _PT_INTERP  = 3
@@ -281,7 +278,7 @@ end
 --     them is wrong by construction.
 --   * nothing to resolve -- no PT_INTERP and no DT_NEEDED. A static or
 --     static-pie program (a Rust musl build, ripgrep) is one; so is a loader
---     itself. `patchelf --set-rpath` on such a file rewrites a layout nothing
+--     itself. A search path written into such a file changes a layout nothing
 --     reads, and the result segfaults before main (exit 139).
 local function _skip_reason(filepath, abi)
     local facts = _elf_facts(filepath)
@@ -358,22 +355,60 @@ local function _should_skip(filepath, install_dir, abi, skip, result)
     return false
 end
 
+-- The host's ELF reader and writer (`elf`, libxpkg 0.0.73), or nil when the host
+-- lent none. It is what patchelf was: INTERP, the search path, the soname and the
+-- needed libraries written, in one write per file and checked after it.
+local function _elf()
+    local elf = _LIBXPKG_MODULES and _LIBXPKG_MODULES["elf"]
+    if elf and type(elf.available) == "function" and elf.available() then return elf end
+    return nil
+end
+
+local _NO_ELF = "the host's ELF writer"
+
+-- One file's changes, made. true, or false with the reason logged.
+local function _list_has(list, value)
+    for _, item in ipairs(list or {}) do
+        if item == value then return true end
+    end
+    return false
+end
+
+local function _try_edit(elf, filepath, edits)
+    local ok, err = pcall(elf.edit, filepath, edits)
+    if not ok then _info("elf.edit failed: " .. tostring(err)) end
+    return ok
+end
+
+-- Many files' changes: one answer each, in order. The host may run them
+-- together; a batch it cannot take is run file by file, so a failure stays the
+-- file's own.
+local function _try_edit_many(elf, jobs)
+    local answers = {}
+    if #jobs == 0 then return answers end
+    local ok, res = pcall(elf.edit_many, jobs)
+    if ok and type(res) == "table" and #res == #jobs then
+        for i = 1, #jobs do
+            answers[i] = res[i].way ~= nil
+            if not answers[i] then _info(tostring(res[i].error)) end
+        end
+        return answers
+    end
+    for i, job in ipairs(jobs) do answers[i] = _try_edit(elf, job.file, job) end
+    return answers
+end
+
 -- Read PT_INTERP existence. Used by the fallback scan / declared-bins
 -- paths to discriminate executables from shared libraries WITHOUT relying
 -- on filename heuristics (`.so`):
 --   has INTERP → executable / PIE binary → set INTERP + RPATH
 --   no INTERP  → shared library / static binary → RPATH only (set INTERP
---                would fail with patchelf exit code 1 and emit log noise)
--- Probe is `patchelf --print-interpreter`: empty output means no INTERP
--- segment, non-empty means present. If patchelf isn't found yet
--- (early-bootstrap), assume INTERP present so we don't silently skip
--- legitimate executables; the actual --set-interpreter call would fail
--- harmlessly later anyway.
-local function _has_pt_interp(filepath, patch_tool)
-    if not patch_tool then return true end
-    local out = _iorun(_shell_quote(patch_tool.program)
-        .. " --print-interpreter " .. _shell_quote(filepath)) or ""
-    return out:gsub("%s+", "") ~= ""
+--                has nothing to write one into)
+-- Probe is the file's interpreter, as `elf.read` gives it: empty means no
+-- INTERP segment, and a file the host cannot read has none either.
+local function _has_pt_interp(filepath, elf)
+    local ok, facts = pcall(elf.read, filepath)
+    return ok and type(facts) == "table" and facts.interpreter ~= nil and facts.interpreter ~= ""
 end
 
 local function _is_macho(filepath)
@@ -553,9 +588,9 @@ local function _fix_macho_dylib_refs(tool, filepath, opts)
 end
 
 -- Shared shrink helper
-local function _apply_shrink(patch_tool, filepath, shrink, result)
+local function _apply_shrink(elf, filepath, shrink, result)
     if shrink == true then
-        if _exec_ok(_shell_quote(patch_tool.program) .. " --shrink-rpath " .. _shell_quote(filepath)) then
+        if _try_edit(elf, filepath, { rpath = { shrink = true } }) then
             result.shrinked = result.shrinked + 1
         else
             result.shrink_failed = result.shrink_failed + 1
@@ -566,7 +601,7 @@ end
 -- Which dynamic tag a search path gets stamped in, and why it is one decision
 -- in one place.
 --
--- `patchelf --set-rpath` writes DT_RUNPATH by default; `--force-rpath` writes
+-- A search path is written as DT_RUNPATH by default; `kind = "rpath"` writes
 -- DT_RPATH. The difference is not stylistic:
 --
 --   DT_RPATH is consulted for EVERY dlopen anywhere in the process, however
@@ -587,104 +622,26 @@ end
 --
 -- WHY THIS FUNCTION EXISTS AT ALL, rather than the flag being inlined twice:
 -- before this, the tag was decided by whoever happened to patch last. One
--- recipe in the whole index -- godot -- called `patchelf --force-rpath` by
--- hand to flip what this module stamped, documented exactly why, and was the
+-- recipe in the whole index -- godot -- forced DT_RPATH by hand to flip what
+-- this module stamped, documented exactly why, and was the
 -- only program in the stack observed to render on the GPU. 1 of 73 installed
 -- executables carried the right tag; 55 of the other 68 already carried the
 -- right PATH. The knowledge existed and had no way to reach the other 68.
 -- A per-package decision is not a decision, it is 73 chances to be wrong.
-local function _rpath_flags(is_executable)
-    return is_executable and " --force-rpath" or ""
+local function _rpath_kind(is_executable)
+    return is_executable and "rpath" or "runpath"
 end
 
--- Patch directories as executables (interpreter + rpath). Files without
--- PT_INTERP (shared libs that happened to land in a bin dir, static
--- binaries) get rpath-only treatment instead of failing the whole entry.
---
--- Op order: --set-rpath FIRST, then --set-interpreter. patchelf 0.18.0
--- has an order-sensitive corruption bug on compact ELFs (≤ ~280 KB,
--- e.g. ninja 1.12.1 at 273 KB): when --set-interpreter runs first, it
--- extends PT_LOAD and shifts the dynamic section; the subsequent
--- --set-rpath operates on stale offsets and writes through DT_NEEDED,
--- corrupting the binary irreversibly (loader segfaults at execve+1).
--- Note this is patchelf's INTERNAL processing order — passing both
--- flags in a single command also fails because patchelf processes
--- interp before rpath internally regardless of CLI order. The
--- workaround is two separate invocations in reverse order.
--- See docs/plans/2026-05-03-patchelf-order-bug-analysis.md.
-local function _patch_one_executable(patch_tool, filepath, loader, rpath, shrink, result)
-    local ok = true
-    -- Computed BEFORE the rpath, because it decides the tag as well as the
-    -- interpreter: one `--print-interpreter` per file.
-    local is_exe = _has_pt_interp(filepath, patch_tool)
+-- What one file is given, by whether it has an interpreter. The search path is
+-- written first or last as the host likes: it is one write, and the file is
+-- read back after it, so no order of two operations can leave it half done.
+local function _edits_for(has_interp, loader, rpath, as_library)
+    local edits = {}
     if rpath and rpath ~= "" then
-        ok = _exec_ok(_shell_quote(patch_tool.program)
-            .. " --set-rpath " .. _shell_quote(rpath)
-            .. _rpath_flags(is_exe)
-            .. " " .. _shell_quote(filepath))
+        edits.rpath = { set = rpath, kind = _rpath_kind(has_interp and not as_library) }
     end
-    if ok and loader and is_exe then
-        ok = _exec_ok(_shell_quote(patch_tool.program)
-            .. " --set-interpreter " .. _shell_quote(loader)
-            .. " " .. _shell_quote(filepath))
-    end
-    if ok then
-        result.patched = result.patched + 1
-        _apply_shrink(patch_tool, filepath, shrink, result)
-    else
-        result.failed = result.failed + 1
-    end
-end
-
--- A library: rpath only, no interpreter.
-local function _patch_one_library(patch_tool, filepath, rpath, shrink, result)
-    local ok = true
-    if rpath and rpath ~= "" then
-        ok = _exec_ok(_shell_quote(patch_tool.program)
-            .. " --set-rpath " .. _shell_quote(rpath)
-            .. " " .. _shell_quote(filepath))
-    end
-    if ok then
-        result.patched = result.patched + 1
-        _apply_shrink(patch_tool, filepath, shrink, result)
-    else
-        result.failed = result.failed + 1
-    end
-end
-
--- Fallback mode: classify each file via PT_INTERP presence so we don't attempt
--- --set-interpreter on shared libraries (which legitimately have no INTERP
--- segment, causing patchelf to exit 1 and log noise). Files with INTERP get
--- loader + rpath; files without get rpath only. Same op order as above.
-local function _patch_one_classified(patch_tool, filepath, loader, rpath, shrink, result)
-    local any_ok = false
-    local has_interp = _has_pt_interp(filepath, patch_tool)
-    if rpath and rpath ~= "" then
-        if _exec_ok(_shell_quote(patch_tool.program)
-            .. " --set-rpath " .. _shell_quote(rpath)
-            .. _rpath_flags(has_interp)
-            .. " " .. _shell_quote(filepath)) then
-            any_ok = true
-        end
-    end
-    if loader and has_interp then
-        if _exec_ok(_shell_quote(patch_tool.program)
-            .. " --set-interpreter " .. _shell_quote(loader)
-            .. " " .. _shell_quote(filepath)) then
-            any_ok = true
-        end
-    elseif loader and not has_interp then
-        -- Shared library / static binary: skip interp set silently; still
-        -- consider it for rpath. Don't penalize the patched count if rpath
-        -- alone succeeded above.
-        any_ok = true
-    end
-    if any_ok then
-        result.patched = result.patched + 1
-        _apply_shrink(patch_tool, filepath, shrink, result)
-    else
-        result.failed = result.failed + 1
-    end
+    if loader and has_interp and not as_library then edits.interpreter = loader end
+    return edits
 end
 
 -- What a patch call would change is decided from the files alone; the tool is
@@ -726,7 +683,7 @@ local function _patch_elf(target, opts, result)
         return _should_skip(filepath, install_dir, abi, skip, result)
     end
 
-    -- The plan: every file this call would hand to patchelf, in order.
+    -- The plan: every file this call would hand to the ELF writer, in order.
     local plan = {}
     local function _consider(filepath, mode)
         result.scanned = result.scanned + 1
@@ -749,7 +706,7 @@ local function _patch_elf(target, opts, result)
         end
     else
         -- Fallback mode: each file is classified by its PT_INTERP when it is
-        -- patched (_patch_one_classified).
+        -- patched (`_edits_for`).
         _info("fallback scan mode, loader=" .. tostring(loader))
         -- `scan` narrows the walk to the listed paths under the install dir;
         -- without it the whole tree is walked, as before.
@@ -782,20 +739,39 @@ local function _patch_elf(target, opts, result)
         result.patched = result.patched + #plan
         return result
     end
-    local patch_tool = _find_tool("patchelf")
-    if not patch_tool then
-        result.tool_missing = "patchelf"
-        _warn(string.format("patchelf not found; %d file(s) were to be patched", #plan))
+    local elf = _elf()
+    if not elf then
+        result.tool_missing = _NO_ELF
+        _warn(string.format("the host gave hooks no ELF writer; %d file(s) were to be patched", #plan))
         return result
     end
+    -- One read of each file decides its changes; the changes of all are one batch the host may
+    -- run together; the shrink asked for follows, for the files that were written.
+    local jobs, owners = {}, {}
     for _, item in ipairs(plan) do
-        if item.mode == "executable" then
-            _patch_one_executable(patch_tool, item.file, loader, rpath, opts.shrink, result)
-        elseif item.mode == "library" then
-            _patch_one_library(patch_tool, item.file, rpath, opts.shrink, result)
+        local has_interp = item.mode ~= "library" and _has_pt_interp(item.file, elf)
+        local edits = _edits_for(has_interp, loader, rpath, item.mode == "library")
+        if next(edits) == nil then
+            result.patched = result.patched + 1
         else
-            _patch_one_classified(patch_tool, item.file, loader, rpath, opts.shrink, result)
+            edits.file = item.file
+            jobs[#jobs + 1] = edits
+            owners[#owners + 1] = item
         end
+        -- Asked a loader and having no interpreter is not a failure: a library takes the search path alone.
+    end
+    local answers = _try_edit_many(elf, jobs)
+    local shrinks = {}
+    for i, item in ipairs(owners) do
+        if answers[i] then
+            result.patched = result.patched + 1
+            if opts.shrink == true then shrinks[#shrinks + 1] = { file = item.file, rpath = { shrink = true } } end
+        else
+            result.failed = result.failed + 1
+        end
+    end
+    for i, ok in ipairs(_try_edit_many(elf, shrinks)) do
+        if ok then result.shrinked = result.shrinked + 1 else result.shrink_failed = result.shrink_failed + 1 end
     end
     return result
 end
@@ -930,7 +906,7 @@ function M.closure_lib_paths(opt)
 end
 
 -- Low-level dispatch: pick the right binary-format toolchain.
---   linux   → ELF / patchelf:           --set-interpreter (PT_INTERP) + --set-rpath
+--   linux   → ELF / elf port:           --set-interpreter (PT_INTERP) + --set-rpath
 --   macosx  → Mach-O / install_name_tool: -add_rpath + dylib path rewrites; opts.loader ignored
 --   windows → PE has no INTERP/RPATH analog (DLL search is governed by the
 --             Windows loader: same dir → System32 → PATH). No-op + log.
@@ -979,23 +955,21 @@ function M.set_interpreter(target, interpreter, opts)
 
     local targets = _collect_targets(target, opts)
     if #targets == 0 then return result end
-    local patch_tool = _find_tool("patchelf")
-    if not patch_tool then
+    local elf = _elf()
+    if not elf then
         result.scanned = #targets
-        error(string.format("elfpatch.set_interpreter: patchelf is needed to change %d file(s) and was not found",
-            #targets), 2)
+        error(string.format("elfpatch.set_interpreter: %s is needed to change %d file(s) and was not found",
+            _NO_ELF, #targets), 2)
     end
 
+    local jobs = {}
     for _, filepath in ipairs(targets) do
         result.scanned = result.scanned + 1
         _info("set-interpreter: " .. filepath .. " -> " .. interpreter)
-        if _exec_ok(_shell_quote(patch_tool.program)
-            .. " --set-interpreter " .. _shell_quote(interpreter)
-            .. " " .. _shell_quote(filepath)) then
-            result.patched = result.patched + 1
-        else
-            result.failed = result.failed + 1
-        end
+        jobs[#jobs + 1] = { file = filepath, interpreter = interpreter }
+    end
+    for _, ok in ipairs(_try_edit_many(elf, jobs)) do
+        if ok then result.patched = result.patched + 1 else result.failed = result.failed + 1 end
     end
     return result
 end
@@ -1012,22 +986,28 @@ function M.set_rpath(target, rpath, opts)
 
         local targets = _collect_targets(target, opts)
         if #targets == 0 then return result end
-        local patch_tool = _find_tool("patchelf")
-        if not patch_tool then
-            error(string.format("elfpatch.set_rpath: patchelf is needed to change %d file(s) and was not found",
-                #targets), 2)
+        local elf = _elf()
+        if not elf then
+            error(string.format("elfpatch.set_rpath: %s is needed to change %d file(s) and was not found",
+                _NO_ELF, #targets), 2)
         end
+        local jobs = {}
         for _, filepath in ipairs(targets) do
             result.scanned = result.scanned + 1
             _info("set-rpath: " .. filepath)
-            if _exec_ok(_shell_quote(patch_tool.program)
-                .. " --set-rpath " .. _shell_quote(rpath_str)
-                .. " " .. _shell_quote(filepath)) then
+            jobs[#jobs + 1] = { file = filepath, rpath = { set = rpath_str } }
+        end
+        local shrinks = {}
+        for i, ok in ipairs(_try_edit_many(elf, jobs)) do
+            if ok then
                 result.patched = result.patched + 1
-                _apply_shrink(patch_tool, filepath, shrink, result)
+                if shrink == true then shrinks[#shrinks + 1] = { file = jobs[i].file, rpath = { shrink = true } } end
             else
                 result.failed = result.failed + 1
             end
+        end
+        for _, ok in ipairs(_try_edit_many(elf, shrinks)) do
+            if ok then result.shrinked = result.shrinked + 1 else result.shrink_failed = result.shrink_failed + 1 end
         end
     elseif is_host("macosx") then
         return _require_tool("set_rpath", _patch_macho(target, { rpath = rpath }, result))
@@ -1140,7 +1120,7 @@ local function _skipped(why)
 end
 
 -- The outcome of a patch that ran: failed when files were to be patched and
--- the tool was missing, done otherwise (a file patchelf could not change is
+-- the tool was missing, done otherwise (a file the ELF writer could not change is
 -- counted in `failed`, as before).
 local function _with_outcome(r)
     if r.tool_missing then
@@ -1157,7 +1137,7 @@ function M._apply()
     if not _RUNTIME then return _skipped("no install context") end
 
     -- Cross-platform support matrix:
-    --   linux   → ELF + patchelf:        full INTERP + RPATH (predicate path)
+    --   linux   → ELF + elf port:         full INTERP + RPATH (predicate path)
     --   macosx  → Mach-O + install_name_tool: RPATH only; INTERP irrelevant
     --             (dyld is the kernel's responsibility, no per-binary loader).
     --             Predicate currently keys off `loader` so it's a no-op on
@@ -1165,7 +1145,7 @@ function M._apply()
     --             macOS deps shouldn't declare `loader`. Use elfpatch.set({
     --             rpath = {...} }) explicitly if rpath-only patching needed.
     --   windows → PE: no INTERP, no RPATH analog. DLL search is governed by
-    --             Windows loader (same-dir → System32 → PATH); patchelf has
+    --             Windows loader (same-dir → System32 → PATH); an ELF writer has
     --             no equivalent. Skip the whole predicate path early.
     if is_host("windows") then
         local log = _get_log()
@@ -1777,7 +1757,7 @@ function M.host_link_interposer(opt)
     if not soname or soname == "" then soname = path.filename(out) end
 
     -- The stub. Prebuilt and shipped as a package (AD-12): there is no
-    -- compiler at install time, and an object cannot be created by patchelf,
+    -- compiler at install time, and an object cannot be created by an ELF writer,
     -- only edited.
     local stub = opt.stub
     if not stub or stub == "" then
@@ -1793,7 +1773,7 @@ function M.host_link_interposer(opt)
     if not stub or not os.isfile(stub) then
         error("elfpatch.host_link_interposer: no stub. Declare a dependency "
               .. "on `interposer-stub`, or pass `stub = <path>`. There is no "
-              .. "compiler at install time and patchelf edits objects rather "
+              .. "compiler at install time and an ELF writer edits objects rather "
               .. "than creating them.")
     end
 
@@ -1848,9 +1828,9 @@ function M.host_link_interposer(opt)
         libdirs = reordered
     end
 
-    local tool = _find_tool("patchelf")
-    if not tool then
-        error("elfpatch.host_link_interposer: patchelf not found")
+    local elf = _elf()
+    if not elf then
+        error("elfpatch.host_link_interposer: " .. _NO_ELF .. " not found")
     end
 
     local outdir = path.directory(out)
@@ -1859,17 +1839,11 @@ function M.host_link_interposer(opt)
     os.cp(stub, out)
 
     local rpath = table.concat(libdirs, ":")
-    local steps = {
-        { "--set-soname " .. _shell_quote(soname), "set-soname" },
-        { "--add-needed " .. _shell_quote(vendor), "add-needed" },
-        { "--set-rpath " .. _shell_quote(rpath) .. " --force-rpath", "set-rpath" },
-    }
-    for _, s in ipairs(steps) do
-        if not _exec_ok(_shell_quote(tool.program) .. " " .. s[1] .. " "
-                        .. _shell_quote(out)) then
-            error("elfpatch.host_link_interposer: patchelf " .. s[2]
-                  .. " failed on " .. out)
-        end
+    -- One write: the soname, the vendor as a needed library, and the search path as DT_RPATH.
+    local written, why = pcall(elf.edit, out, {
+        soname = soname, needed = { add = { vendor } }, rpath = { set = rpath, kind = "rpath" } })
+    if not written then
+        error("elfpatch.host_link_interposer: the ELF writer failed on " .. out .. ": " .. tostring(why))
     end
 
     -- Assert the artifact, not the intent (R4). Three properties, and each one
@@ -1878,22 +1852,18 @@ function M.host_link_interposer(opt)
     -- object with no vendor behind it, so dlsym finds no entry point and the
     -- caller reports "no device"; DT_RUNPATH instead of DT_RPATH is not
     -- transitive, so the vendor's own dependencies fall through to the host.
-    local dyn = _iorun(_shell_quote(tool.program) .. " --print-soname "
-                       .. _shell_quote(out)) or ""
-    if not dyn:find(soname, 1, true) then
+    local made = elf.read(out)
+    if made.soname ~= soname then
         error("elfpatch.host_link_interposer: SONAME is '"
-              .. _trim(dyn) .. "', expected '" .. soname
+              .. tostring(made.soname) .. "', expected '" .. soname
               .. "' -- nothing would ever ask for this object")
     end
-    local needed = _iorun(_shell_quote(tool.program) .. " --print-needed "
-                          .. _shell_quote(out)) or ""
-    if not needed:find(vendor, 1, true) then
+    if not _list_has(made.needed, vendor) then
         error("elfpatch.host_link_interposer: the vendor is not NEEDED by "
               .. out .. " -- dlsym would find no entry point, and the caller "
               .. "would report no device rather than an error")
     end
-    local got_rpath = _trim(_iorun(_shell_quote(tool.program) .. " --print-rpath "
-                                   .. _shell_quote(out)) or "")
+    local got_rpath = made.rpath or ""
     if got_rpath == "" then
         error("elfpatch.host_link_interposer: no RPATH on " .. out
               .. " -- the vendor's dependencies would resolve from the host")
@@ -1913,11 +1883,8 @@ function M.host_link_interposer(opt)
     -- vendor's DT_NEEDED entries, look for that exact name in the RPATH
     -- directories in order. Bare SONAMEs only -- an absolute DT_NEEDED needs no
     -- search, and libc/libm come from the same closure as everything else.
-    local vneeded = _iorun(_shell_quote(tool.program) .. " --print-needed "
-                           .. _shell_quote(vendor)) or ""
     local missing, vtotal = {}, 0
-    for line in vneeded:gmatch("[^\n]+") do
-        local name = _trim(line)
+    for _, name in ipairs(elf.read(vendor).needed) do
         if name ~= "" and not name:find("^/") then
             vtotal = vtotal + 1
             local found = false

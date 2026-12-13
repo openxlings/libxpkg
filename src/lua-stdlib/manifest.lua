@@ -48,6 +48,18 @@ return {
               "dir holds the archive's members, the first n components of each path dropped; a member with fewer is an error",
               since = "0.0.68" },
         } },
+        { name = "elf", summary = "ELF files: the loader's fields, read and written", entries = {
+            { "read", "query", "elf.read(file) -> { interpreter, soname, needed, rpath, runpath, machine, bits, ok_image }",
+              "the loader's fields of the file, absent ones left out; raises when it is not an ELF the host reads",
+              since = "0.0.73", platforms = "the host decides what it reads; an ok image is read, never written" },
+            { "edit", "action",
+              "elf.edit(file, { interpreter = path, soname = name, rpath = { set | add = \"a:b\" | remove = true, shrink = true, kind = \"rpath\" | \"runpath\" }, needed = { add = {..}, remove = {..}, replace = { old = new } } }) -> \"unchanged\" | \"in-place\" | \"new-segment\"",
+              "file reads as the changes say, written once; a failure leaves it as it was and raises; a file already so changes nothing",
+              since = "0.0.73" },
+            { "edit_many", "action", "elf.edit_many({ { file = f, <the changes of edit> }, ... }) -> { { way = ... } | { error = ... }, ... }",
+              "each file as edit does, the host free to run them together; one answer for each, in order, a failure of one a failure of that one only",
+              since = "0.0.73" },
+        } },
         { name = "system", summary = "programs and the install's directories", entries = {
             { "exec",  "action", "system.exec(cmd [, { cwd, env, retry, tty, capture }]) -> string|nil",
               "cmd ran and succeeded, else it raises with the command and how it ended. cmd is a list { program, arg, ... } (no shell) or one shell line; capture returns its stdout",
@@ -112,7 +124,7 @@ return {
             { "set",       "declaration", "elfpatch.set(opt)", "how the host patches the payload after install()" },
             { "skip",      "declaration", "elfpatch.skip()", "the host patches nothing" },
             { "set_interpreter", "action", "elfpatch.set_interpreter(target, interpreter [, opt])",
-              "the files' PT_INTERP is interpreter; raises when files are named and patchelf is missing" },
+              "the files' PT_INTERP is interpreter; raises when files are named and the host lent no ELF writer" },
             { "set_rpath", "action", "elfpatch.set_rpath(target, rpath [, opt])",
               "the files' search path is rpath; raises when files are named and the tool is missing" },
             { "patch_elf_loader_rpath", "action", "elfpatch.patch_elf_loader_rpath(target, opt) -> table",
@@ -146,7 +158,7 @@ return {
     },
 
     -- The names the host itself calls; not part of a recipe's interface.
-    host = { "elfpatch._apply", "elfpatch.apply_auto" },
+    host = { "elfpatch._apply", "elfpatch.apply_auto", "elf.available" },
 
     -- The compatibility layer: names of spec "1" and "2" only, each with what
     -- a recipe of spec "3" writes instead (nil: nothing is needed).

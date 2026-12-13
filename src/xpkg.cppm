@@ -84,6 +84,16 @@ struct ArchResource {
     std::unordered_map<std::string, std::string> mirrors;  // region: GLOBAL/CN
 };
 
+// How a dependency written as a table is bound (libxpkg 0.0.73): `{ "<name>[@<constraint>]",
+// bind = "bound" | "follow" }`. Keyed by the item's text; a string item is not here
+// (it is `bound`). The word is kept as written: a word that is neither is the
+// checker's to report (`bind-unknown`), and a host reads it as `bound`.
+struct DepBinds {
+    std::unordered_map<std::string, std::string> runtime;
+    std::unordered_map<std::string, std::string> build;   // an error for the checker: only runtime deps are bound
+    bool operator==(const DepBinds&) const = default;
+};
+
 struct PlatformResource {
     std::string url;     // single url | URL template ("...${arch}...") | "XLINGS_RES" | "" when `archs` used
     std::string sha256;  // single-arch sha256 | "" when sha256_by_arch used
@@ -117,6 +127,16 @@ struct PlatformResource {
     // -1 when the entry states none (the platform's, else 0, applies; see
     // PlatformMatrix::platform_strip and resolve_resource).
     int strip = -1;
+    // `deps` stated on the entry (libxpkg 0.0.73), by field: a field the entry states
+    // replaces the platform's whole, nothing is merged. An alias has none (it is
+    // what `ref` names), and no per-architecture map carries them.
+    bool runtime_deps_stated = false;
+    bool build_deps_stated = false;
+    std::vector<std::string> runtime_deps;
+    std::vector<std::string> build_deps;
+    DepBinds dep_binds;
+    // `deps` is on the entry, in any shape (the checker asks of an alias).
+    bool deps_written = false;
 };
 
 // What this package exposes to consumers/xlings at install/runtime.
@@ -178,6 +198,8 @@ struct PlatformMatrix {
     // the active workspace, so the user's tool versions stay untouched.
     // Install hooks access them via injected env vars / pkginfo API.
     std::unordered_map<std::string, std::vector<std::string>> build_deps;
+    // platform -> how its deps written as tables are bound (libxpkg 0.0.73).
+    std::unordered_map<std::string, DepBinds> dep_binds;
     // platform -> what this package exposes (loader, libdirs, abi, ...)
     // See ExportsBlock above. Empty for packages that don't declare anything;
     // the predicate-driven elfpatch trigger uses these to decide whether

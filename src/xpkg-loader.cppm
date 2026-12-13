@@ -592,6 +592,74 @@ PackageStatus parse_status(const std::string& s) {
     return PackageStatus::Dev;
 }
 
+// What a `deps` table states (libxpkg 0.0.73): the runtime and build lists, and how the
+// items written as tables are bound. The shapes are the platform's and the entry's alike:
+//   deps = { "a", "b" }                            both lists (the legacy form)
+//   deps = { runtime = {...}, build = {...} }      split; a list not written is not stated
+//   deps = { "a", build = {...} }                  split, the array part runtime
+// An item is a string, or a table `{ "<name>[@<constraint>]", bind = "bound" | "follow" }`.
+struct DepsRead {
+    bool runtime_stated = false;
+    bool build_stated = false;
+    std::vector<std::string> runtime;
+    std::vector<std::string> build;
+    DepBinds binds;
+};
+
+DepsRead read_deps(lua_State* L, int deps_idx) {
+    DepsRead out;
+    // The items of the list at `idx`; table items add their word to `binds`.
+    const auto items = [&](int idx, std::unordered_map<std::string, std::string>& binds) {
+        std::vector<std::string> list;
+        if (lua_type(L, idx) != LUA_TTABLE) return list;
+        const int len = static_cast<int>(lua_rawlen(L, idx));
+        for (int i = 1; i <= len; ++i) {
+            lua_rawgeti(L, idx, i);
+            if (lua_type(L, -1) == LUA_TSTRING) {
+                list.push_back(lua_tostring(L, -1));
+            } else if (lua_type(L, -1) == LUA_TTABLE) {
+                lua_rawgeti(L, -1, 1);
+                if (lua_type(L, -1) == LUA_TSTRING) {
+                    std::string text = lua_tostring(L, -1);
+                    lua_getfield(L, -2, "bind");
+                    binds[text] = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "bound";
+                    lua_pop(L, 1);
+                    list.push_back(std::move(text));
+                }
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+        }
+        return list;
+    };
+    const int len = static_cast<int>(lua_rawlen(L, deps_idx));
+    lua_getfield(L, deps_idx, "runtime");
+    const bool has_runtime = lua_type(L, -1) == LUA_TTABLE;
+    auto runtime = items(lua_gettop(L), out.binds.runtime);
+    lua_pop(L, 1);
+    lua_getfield(L, deps_idx, "build");
+    const bool has_build = lua_type(L, -1) == LUA_TTABLE;
+    auto build = items(lua_gettop(L), out.binds.build);
+    lua_pop(L, 1);
+    if (!has_runtime && !has_build) {
+        // Array only: the legacy fan-out, every item in both.
+        auto both = items(deps_idx, out.binds.runtime);
+        out.runtime = both;
+        out.build = std::move(both);
+        out.runtime_stated = out.build_stated = true;
+        return out;
+    }
+    // A list beside `build = {...}` can only be the runtime deps, written positionally.
+    if (len > 0)
+        for (auto& dep : items(deps_idx, out.binds.runtime))
+            if (std::ranges::find(runtime, dep) == runtime.end()) runtime.push_back(std::move(dep));
+    out.runtime_stated = has_runtime || len > 0;
+    out.build_stated = has_build;
+    out.runtime = std::move(runtime);
+    out.build = std::move(build);
+    return out;
+}
+
 // A platform that inherits another holds what it does not declare itself:
 // the versions it lacks, and its deps, exports and source when it has none.
 // The chain is followed (ubuntu -> debian -> linux); a cycle or an unknown
@@ -618,6 +686,7 @@ void resolve_inheritance(PlatformMatrix& xpm) {
             inherit(xpm.deps);
             inherit(xpm.runtime_deps);
             inherit(xpm.build_deps);
+            inherit(xpm.dep_binds);
             inherit(xpm.exports);
             inherit(xpm.platform_sources);
             inherit(xpm.platform_source_mirrors);
@@ -684,20 +753,24 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
                 }
             }
 
-            // Parse deps. Two accepted shapes:
-            //
-            //   Legacy array form:
-            //     deps = { "node", "npm" }
-            //   → fan out to BOTH runtime_deps and build_deps for that
-            //     platform; preserves pre-split behaviour.
-            //
-            //   New table form:
-            //     deps = { runtime = {...}, build = {...} }
-            //   → strict separation: runtime entries activate in workspace,
-            //     build entries are install-time-only.
-            //
-            // `xpm.deps[platform]` is set to the union (runtime ∪ build)
-            // so legacy consumers reading `deps` keep working.
+            // Parse deps (read_deps: the shapes, and the items written as tables).
+            // `xpm.deps[platform]` is the union (runtime ∪ build), so legacy
+            // consumers reading `deps` keep working.
+            lua_getfield(L, plat_idx, "deps");
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                auto read = read_deps(L, lua_gettop(L));
+                xpm.runtime_deps[platform] = read.runtime;
+                xpm.build_deps[platform]   = read.build;
+                std::vector<std::string> uni = read.runtime;
+                for (auto& d : read.build)
+                    if (std::ranges::find(uni, d) == uni.end()) uni.push_back(d);
+                xpm.deps[platform] = std::move(uni);
+                if (!read.binds.runtime.empty() || !read.binds.build.empty())
+                    xpm.dep_binds[platform] = std::move(read.binds);
+            }
+            lua_pop(L, 1);  // pop deps field
+
+            // The strings of the list at `idx` (the exports block's directories).
             auto parse_string_array = [&](int idx) -> std::vector<std::string> {
                 std::vector<std::string> out;
                 if (lua_type(L, idx) != LUA_TTABLE) return out;
@@ -710,74 +783,6 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
                 }
                 return out;
             };
-
-            lua_getfield(L, plat_idx, "deps");
-            if (lua_type(L, -1) == LUA_TTABLE) {
-                int deps_idx = lua_gettop(L);
-                // Three shapes, and the third one used to be silently wrong.
-                //
-                //   deps = { "a", "b" }                    array   → both
-                //   deps = { runtime = {...}, build = {...} }  table   → split
-                //   deps = { "a", "b", build = {...} }     MIXED   → see below
-                //
-                // The mixed shape is what an author writes when they have a
-                // list of runtime deps and want to add one build-time tool.
-                // It parses, it reads exactly like the split form, and the
-                // old code took the array branch on it: `build` was dropped
-                // on the floor and the ARRAY entries were copied into
-                // build_deps instead. Measured 2026-08-06 on
-                // nvidia-gl-host-link -- `deps.build = {"xim:patchelf"}`
-                // alongside five runtime deps installed no patchelf, and
-                // nothing said so.
-                //
-                // Now: an author who writes `runtime`/`build` at all has
-                // opted into the split, so honour it, and fold the array part
-                // into runtime (which is what a list beside `build = {...}`
-                // can only mean). Array-only keeps the legacy fan-out
-                // untouched -- every existing recipe is that shape.
-                int len = static_cast<int>(lua_rawlen(L, deps_idx));
-
-                lua_getfield(L, deps_idx, "runtime");
-                bool has_runtime_key = lua_type(L, -1) == LUA_TTABLE;
-                auto rt_key = parse_string_array(lua_gettop(L));
-                lua_pop(L, 1);
-
-                lua_getfield(L, deps_idx, "build");
-                bool has_build_key = lua_type(L, -1) == LUA_TTABLE;
-                auto bd = parse_string_array(lua_gettop(L));
-                lua_pop(L, 1);
-
-                bool split = has_runtime_key || has_build_key;
-
-                if (!split) {
-                    auto v = parse_string_array(deps_idx);
-                    xpm.runtime_deps[platform] = v;
-                    xpm.build_deps[platform]   = v;
-                    xpm.deps[platform]         = v;
-                } else {
-                    auto rt = rt_key;
-                    if (len > 0) {
-                        // The array part of a mixed table: runtime deps
-                        // written positionally, with `build` beside them.
-                        auto arr = parse_string_array(deps_idx);
-                        for (auto& d : arr)
-                            if (std::find(rt.begin(), rt.end(), d) == rt.end())
-                                rt.push_back(d);
-                    }
-
-                    xpm.runtime_deps[platform] = rt;
-                    xpm.build_deps[platform]   = bd;
-
-                    // Build the union for legacy `deps` field
-                    std::vector<std::string> uni = rt;
-                    for (auto& d : bd) {
-                        if (std::find(uni.begin(), uni.end(), d) == uni.end())
-                            uni.push_back(d);
-                    }
-                    xpm.deps[platform] = std::move(uni);
-                }
-            }
-            lua_pop(L, 1);  // pop deps field
 
             // Inheritance: `inherits = "linux"`, or the V1 spelling
             // `macosx = { ref = "linux" }` (xpackage V1 spec, "platform
@@ -875,6 +880,18 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
                         res.revision = get_nonneg_int(L, res_idx, "revision");
                         res.floor = std::min(get_nonneg_int(L, res_idx, "floor"), res.revision);
                         res.min_client = get_str(L, res_idx, "min_client");
+                        // `deps` on the entry (0.0.73): by field it replaces the platform's.
+                        lua_getfield(L, res_idx, "deps");
+                        if (lua_type(L, -1) == LUA_TTABLE) {
+                            auto read = read_deps(L, lua_gettop(L));
+                            res.deps_written = true;
+                            res.runtime_deps_stated = read.runtime_stated;
+                            res.build_deps_stated = read.build_stated;
+                            res.runtime_deps = std::move(read.runtime);
+                            res.build_deps = std::move(read.build);
+                            res.dep_binds = std::move(read.binds);
+                        }
+                        lua_pop(L, 1);
                         res.strip = get_strip(L, res_idx);
                         if (res.strip == -2) {
                             res.strip = -1;

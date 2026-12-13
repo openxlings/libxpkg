@@ -381,6 +381,24 @@ Error chmod(const fs::path& p, std::string_view mode) {
     }
     if constexpr (kWindowsHost) return std::nullopt;  // permissions are not Windows'
     fs::permissions(p, perms, how, ec);
+    if (ec == std::errc::function_not_supported) {
+        // A volume that stores whether a file starts, not a mode word (an ok image's, under its
+        // loader): the request's execute part, in the shape that volume keeps -- execute where
+        // read is, or nowhere.
+        constexpr auto exec = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
+        const bool executable = how == fs::perm_options::add || (perms & exec) != fs::perms::none;
+        std::error_code sec;
+        const auto current = fs::status(p, sec).permissions();
+        if (sec) return describe("chmod", p, sec.message());
+        auto shaped = current & ~exec;
+        if (executable) {
+            if ((current & fs::perms::owner_read) != fs::perms::none) shaped |= fs::perms::owner_exec;
+            if ((current & fs::perms::group_read) != fs::perms::none) shaped |= fs::perms::group_exec;
+            if ((current & fs::perms::others_read) != fs::perms::none) shaped |= fs::perms::others_exec;
+        }
+        ec.clear();
+        if (shaped != current) fs::permissions(p, shaped, fs::perm_options::replace, ec);
+    }
     if (ec) return describe("chmod", p, ec.message());
     return std::nullopt;
 }

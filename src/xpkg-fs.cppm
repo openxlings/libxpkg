@@ -398,6 +398,9 @@ Error chmod(const fs::path& p, std::string_view mode) {
         }
         ec.clear();
         if (shaped != current) fs::permissions(p, shaped, fs::perm_options::replace, ec);
+        // A volume that records nothing of it either (NTFS under the loader): a file there starts
+        // by its name, as on Windows, and the request has nothing to change (0.0.72).
+        if (ec == std::errc::function_not_supported) ec.clear();
     }
     if (ec) return describe("chmod", p, ec.message());
     return std::nullopt;

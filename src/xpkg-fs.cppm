@@ -20,6 +20,46 @@ inline constexpr bool kWindowsHost = true;
 inline constexpr bool kWindowsHost = false;
 #endif
 
+// Copying a program keeps its executable property. A volume under an image's loader has no mode
+// word to copy through open(): the copy is made writable and the execute bit is set after it, in
+// the one shape that volume keeps (as fs.chmod does).
+void preserve_executable(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    const auto st = fs::symlink_status(src, ec);
+    if (ec) return;
+    if (fs::is_symlink(st)) return;
+    if (fs::is_directory(st)) {
+        for (auto it = fs::recursive_directory_iterator(
+                 src, fs::directory_options::skip_permission_denied, ec);
+             !ec && it != std::default_sentinel; it.increment(ec)) {
+            std::error_code sec;
+            const auto ist = fs::symlink_status(it->path(), sec);
+            if (sec || fs::is_symlink(ist) || !fs::is_regular_file(ist)) continue;
+            const auto relative = it->path().lexically_relative(src);
+            preserve_executable(it->path(), dst / relative);
+        }
+        return;
+    }
+    if (!fs::is_regular_file(st)) return;
+    constexpr auto exec = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
+    const auto perms = fs::status(src, ec).permissions();
+    if (ec || (perms & exec) == fs::perms::none) return;
+    ec.clear();
+    fs::permissions(dst, exec, fs::perm_options::add, ec);
+    if (ec == std::errc::function_not_supported) {
+        // The shape fs.chmod keeps on a volume without mode words: execute where read is.
+        std::error_code sec;
+        const auto current = fs::status(dst, sec).permissions();
+        if (sec) return;
+        auto shaped = current & ~exec;
+        if ((current & fs::perms::owner_read) != fs::perms::none) shaped |= fs::perms::owner_exec;
+        if ((current & fs::perms::group_read) != fs::perms::none) shaped |= fs::perms::group_exec;
+        if ((current & fs::perms::others_read) != fs::perms::none) shaped |= fs::perms::others_exec;
+        ec.clear();
+        if (shaped != current) fs::permissions(dst, shaped, fs::perm_options::replace, ec);
+    }
+}
+
 // A failed action of the compatibility layer, noted for the host while a hook
 // runs (compat.lua's _LIBXPKG_CALL_FAILED); what the name returns is unchanged.
 void note_call_failure(lua_State* L, const char* call, const std::string& what, const std::string& why) {
@@ -53,9 +93,11 @@ void register_os_funcs(lua_State* L) {
     // sends the child's output to the log; a command that needs the terminal
     // (system.exec's `tty`) reaches this one under an internal name.
     // Deliberately not an os.* function: recipes should not depend on it.
-    lua_pushcfunction(L, shell::lua_execute);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_execute, 1);
     lua_setfield(L, -2, "execute");
-    lua_pushcfunction(L, shell::lua_execute);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_execute, 1);
     lua_setglobal(L, "_LIBXPKG_EXEC_INHERIT");
 
     // os.isdir(path) -> bool
@@ -125,6 +167,7 @@ void register_os_funcs(lua_State* L) {
                  fs::copy_options::recursive |
                  fs::copy_options::copy_symlinks |
                  fs::copy_options::overwrite_existing, ec);
+        if (!ec) preserve_executable(sp, dp);
         if (ec) note_call_failure(L, "os.cp", std::string(src) + " -> " + dst, ec.message());
         lua_pushboolean(L, ec ? 0 : 1);
         return 1;
@@ -149,6 +192,7 @@ void register_os_funcs(lua_State* L) {
                  fs::copy_options::recursive |
                  fs::copy_options::copy_symlinks |
                  fs::copy_options::overwrite_existing, ec);
+        if (!ec) preserve_executable(src, dst);
         if (ec) {
             note_call_failure(L, "os.mv", std::string(s) + " -> " + d, renameError);
             lua_pushboolean(L, 0);
@@ -199,7 +243,8 @@ void register_os_funcs(lua_State* L) {
     // os.iorun(cmd) -> string: stdout read through a pipe, stderr discarded.
     // Nothing is appended to the caller's line, so a redirect it carries
     // keeps its meaning and a quoted program path is not re-quoted.
-    lua_pushcfunction(L, shell::lua_iorun);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_iorun, 1);
     lua_setfield(L, -2, "iorun");
 
     lua_pop(L, 1); // pop os table
@@ -256,6 +301,7 @@ Error copy_tree(const fs::path& src, const fs::path& dst) {
     else if (fs::is_directory(st)) fs::copy(src, dst, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
     else fs::copy_file(src, dst, ec);
     if (ec) return ec.message();
+    preserve_executable(src, dst);
     return std::nullopt;
 }
 
@@ -662,6 +708,7 @@ void register_fs_module(lua_State* L) {
         std::error_code ec;
         fs::copy_file(fs::path(src), fs::path(dst),
                       fs::copy_options::overwrite_existing, ec);
+        if (!ec) preserve_executable(fs::path(src), fs::path(dst));
         lua_pushboolean(L, ec ? 0 : 1);
         return 1;
     });

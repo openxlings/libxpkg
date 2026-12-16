@@ -141,6 +141,26 @@ TEST(CompatFrozenTest, OsCpAndOsMkdirReturnFalseAndAreRecorded) {
     EXPECT_EQ(result.call_failures[1].call, "os.mkdir");
 }
 
+TEST(CompatFrozenTest, OsCpKeepsTheExecutableProperty) {
+    if constexpr (kWindows) GTEST_SKIP() << "Windows starts a program by its extension";
+    Recipe r(R"LUA(
+    assert(os.cp(D .. "/a-tool", D .. "/copied-tool") == true)
+    )LUA");
+    {
+        std::ofstream out(r.dir / "a-tool");
+        out << "x";
+    }
+    std::error_code ec;
+    fs::permissions(r.dir / "a-tool", fs::perms::owner_all, fs::perm_options::replace, ec);
+    ASSERT_FALSE(ec);
+    const auto result = r.install();
+    ASSERT_TRUE(result.success) << result.error;
+    const auto copied = fs::status(r.dir / "copied-tool", ec).permissions();
+    ASSERT_FALSE(ec);
+    EXPECT_NE(copied & (fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec),
+              fs::perms::none);
+}
+
 // E17: os.tryrm is true whatever happened; "try" is in its name, and it is
 // not recorded.
 TEST(CompatFrozenTest, OsTryrmIsAlwaysTrue) {

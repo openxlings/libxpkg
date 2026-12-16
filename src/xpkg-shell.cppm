@@ -106,8 +106,17 @@ struct Command {
     std::vector<std::pair<std::string, std::string>> env;
 };
 
-// Start a command and wait for it. stdin is inherited.
-Run spawn(const Command& command, const Streams& streams = {});
+// A host's own process layer (HostPorts::spawn): starts `command` and waits.
+// stdout and stderr go where `streams` says, except that Sink::File is handed
+// to `log` in chunks as it is written; an empty `log` makes a File sink the
+// null device. Capture collects stdout in Run::output. stdin is inherited.
+using HostSpawn = std::function<Run(const Command&, const Streams&,
+                                    const std::function<void(std::string_view)>&)>;
+
+// Start a command and wait for it. stdin is inherited. With `host`, the host's
+// process layer starts it (design 2026-12-14); without, this library's own for
+// the system it was built for.
+Run spawn(const Command& command, const Streams& streams = {}, const HostSpawn* host = nullptr);
 
 // The command line Windows' C runtime (CommandLineToArgvW) splits back into
 // exactly `argv`: an argument with a space, a tab or a quote, or an empty one,
@@ -118,7 +127,7 @@ std::string windows_command_line(const std::vector<std::string>& argv);
 // Run `line` through the system shell and wait for it: `cmd /d /s /c "<line>"`
 // on Windows (the shell COMSPEC names, else cmd.exe), `/bin/sh -c <line>`
 // elsewhere. stdin is inherited.
-Run run(std::string_view line, const Streams& streams = {});
+Run run(std::string_view line, const Streams& streams = {}, const HostSpawn* host = nullptr);
 
 // Lua bindings, the same function behind each.
 //
@@ -242,9 +251,30 @@ std::wstring environment_block(const std::vector<std::pair<std::string, std::str
     return out;
 }
 
+void write_file_bytes(NativeFile file, std::string_view bytes) {
+    while (!bytes.empty()) {
+        const std::size_t chunk = bytes.size() < (1u << 20) ? bytes.size() : (1u << 20);
+        DWORD written = 0;
+        if (!::WriteFile(static_cast<HANDLE>(file), bytes.data(), static_cast<DWORD>(chunk),
+                         &written, nullptr) ||
+            written == 0) {
+            return;
+        }
+        bytes.remove_prefix(static_cast<std::size_t>(written));
+    }
+}
+
 } // namespace
 
-Run spawn(const Command& command, const Streams& streams) {
+Run spawn(const Command& command, const Streams& streams, const HostSpawn* host) {
+    if (host && *host) {
+        std::function<void(std::string_view)> log;
+        if ((streams.out == Sink::File || streams.err == Sink::File) && streams.file != kNoFile) {
+            const NativeFile file = streams.file;
+            log = [file](std::string_view bytes) { write_file_bytes(file, bytes); };
+        }
+        return (*host)(command, streams, log);
+    }
     Run result;
     Status& status = result.status;
 
@@ -438,9 +468,29 @@ std::string find_program(const std::string& name, std::string_view path) {
     return {};
 }
 
+void write_file_bytes(NativeFile file, std::string_view bytes) {
+    while (!bytes.empty()) {
+        const ssize_t written = ::write(file, bytes.data(), bytes.size());
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return;
+        }
+        if (written == 0) return;
+        bytes.remove_prefix(static_cast<std::size_t>(written));
+    }
+}
+
 } // namespace
 
-Run spawn(const Command& command, const Streams& streams) {
+Run spawn(const Command& command, const Streams& streams, const HostSpawn* host) {
+    if (host && *host) {
+        std::function<void(std::string_view)> log;
+        if ((streams.out == Sink::File || streams.err == Sink::File) && streams.file != kNoFile) {
+            const NativeFile file = streams.file;
+            log = [file](std::string_view bytes) { write_file_bytes(file, bytes); };
+        }
+        return (*host)(command, streams, log);
+    }
     Run result;
     Status& status = result.status;
 
@@ -559,8 +609,8 @@ Run spawn(const Command& command, const Streams& streams) {
 
 #endif
 
-Run run(std::string_view line, const Streams& streams) {
-    return spawn(Command{ .line = std::string(line) }, streams);
+Run run(std::string_view line, const Streams& streams, const HostSpawn* host) {
+    return spawn(Command{ .line = std::string(line) }, streams, host);
 }
 
 std::string windows_command_line(const std::vector<std::string>& argv) {
@@ -626,7 +676,8 @@ int lua_execute(lua_State* L) {
         lua_pushboolean(L, 1);
         return 1;
     }
-    const Status status = run(std::string_view(cmd, length)).status;
+    const auto* host = static_cast<const HostSpawn*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const Status status = run(std::string_view(cmd, length), {}, host).status;
     push_status(L, status);
     return 3;
 }
@@ -638,7 +689,8 @@ int lua_iorun(lua_State* L) {
         lua_pushstring(L, "");
         return 1;
     }
-    const Run ran = run(std::string_view(cmd, length), { Sink::Capture, Sink::Null });
+    const auto* host = static_cast<const HostSpawn*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const Run ran = run(std::string_view(cmd, length), { Sink::Capture, Sink::Null }, host);
     lua_pushlstring(L, ran.output.data(), ran.output.size());
     return 1;
 }

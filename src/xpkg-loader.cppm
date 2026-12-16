@@ -1000,7 +1000,8 @@ void register_build_sandbox(lua_State* L, const fs::path& script_dir) {
 
     // os.execute: the one way a command line reaches the shell (libxpkg#52),
     // in place of the C library's system().
-    lua_pushcfunction(L, shell::lua_execute);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_execute, 1);
     lua_setfield(L, -2, "execute");
 
     // os.files(pattern) -> table of file paths (recursive)

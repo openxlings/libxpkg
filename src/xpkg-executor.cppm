@@ -316,6 +316,9 @@ struct HostPorts {
     // Read and write ELF files: `elf.read`, `elf.edit`, `elf.edit_many`, and
     // what `elfpatch` writes with (libxpkg 0.0.73).
     ElfPort elf;
+    // Start commands through the host's own process layer (libxpkg 0.0.75).
+    // Absent, the hooks use this library's own for the system it was built for.
+    shell::HostSpawn spawn;
 };
 
 struct InstallRequest {
@@ -903,7 +906,7 @@ int capture_stderr_write(lua_State* L) {
 
 // os.execute while a hook runs with a log: the same call with the same results
 // as Lua 5.4's, but the child's fd 1 and 2 are the log. Upvalue 1 is the
-// HookLog, upvalue 2 the original os.execute.
+// HookLog, upvalue 2 the original os.execute, upvalue 3 the host's spawn port.
 int hooked_os_execute(lua_State* L) {
     auto* log = static_cast<HookLog*>(lua_touserdata(L, lua_upvalueindex(1)));
     std::size_t length = 0;
@@ -920,9 +923,10 @@ int hooked_os_execute(lua_State* L) {
         return lua_gettop(L);
     }
 
+    const auto* host = static_cast<const shell::HostSpawn*>(lua_touserdata(L, lua_upvalueindex(3)));
     const shell::Status status =
         shell::run(std::string_view(cmd, length),
-                   { shell::Sink::File, shell::Sink::File, log->file() }).status;
+                   { shell::Sink::File, shell::Sink::File, log->file() }, host).status;
     shell::push_status(L, status);
     return 3;
 }
@@ -1068,9 +1072,11 @@ bool option_flag(lua_State* L, const char* name) {
 // status is "exit" | "signal" | "failed" (could not start) | "refused"
 // (will not start it as written). The child's stdout and stderr go to the
 // hook log while one is kept (the terminal for opt.tty, the result for
-// opt.capture's stdout). Upvalue 1 is the executor's HookLog.
+// opt.capture's stdout). Upvalue 1 is the executor's HookLog, upvalue 2 the
+// host's spawn port.
 int lua_spawn(lua_State* L) {
     auto* log = static_cast<HookLog*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const auto* host = static_cast<const shell::HostSpawn*>(lua_touserdata(L, lua_upvalueindex(2)));
     const bool capture = option_flag(L, "capture");
     const bool tty = option_flag(L, "tty");
     {
@@ -1087,7 +1093,7 @@ int lua_spawn(lua_State* L) {
         streams.out = capture ? shell::Sink::Capture : (logged ? shell::Sink::File : shell::Sink::Inherit);
         streams.err = logged ? shell::Sink::File : shell::Sink::Inherit;
         streams.file = logged ? log->file() : shell::kNoFile;
-        const auto ran = shell::spawn(*command, streams);
+        const auto ran = shell::spawn(*command, streams, host);
         const char* status = "failed";
         switch (ran.status.kind) {
             case shell::Status::Kind::Exit:    status = "exit"; break;
@@ -1361,6 +1367,7 @@ class HookCapture {
     lua_State* L_ = nullptr;
     HookOutput& output_;
     HookLog* log_ = nullptr;
+    HostPorts* ports_ = nullptr;
     int osExecuteRef_ = 0;
     int printRef_ = 0;
     int ioRef_ = 0;
@@ -1412,8 +1419,8 @@ class HookCapture {
 
 public:
     // `log` is null for a hook that asked for none: nothing below changes then.
-    HookCapture(lua_State* L, HookOutput& output, HookLog* log = nullptr)
-        : L_(L), output_(output), log_(log) {
+    HookCapture(lua_State* L, HookOutput& output, HookLog* log = nullptr, HostPorts* ports = nullptr)
+        : L_(L), output_(output), log_(log), ports_(ports) {
         output_.reset();
         output_.attach(log_);
 
@@ -1462,7 +1469,8 @@ public:
                 osExecuteRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
                 lua_pushlightuserdata(L_, log_);
                 lua_rawgeti(L_, LUA_REGISTRYINDEX, osExecuteRef_);
-                lua_pushcclosure(L_, hooked_os_execute, 2);
+                lua_pushlightuserdata(L_, ports_ ? &ports_->spawn : nullptr);
+                lua_pushcclosure(L_, hooked_os_execute, 3);
                 lua_setfield(L_, -2, "execute");
             }
             lua_pop(L_, 1);
@@ -1529,8 +1537,22 @@ class PackageExecutor {
     // writes to the hook log) and the host's extractor.
     void register_host_functions_() {
         lua_pushlightuserdata(L_, hookLog_.get());
-        lua_pushcclosure(L_, detail::lua_spawn, 1);
+        lua_pushlightuserdata(L_, &ports_->spawn);
+        lua_pushcclosure(L_, detail::lua_spawn, 2);
         lua_setglobal(L_, "_LIBXPKG_SPAWN");
+        lua_getglobal(L_, "os");
+        if (lua_type(L_, -1) == LUA_TTABLE) {
+            lua_pushlightuserdata(L_, &ports_->spawn);
+            lua_pushcclosure(L_, shell::lua_execute, 1);
+            lua_setfield(L_, -2, "execute");
+            lua_pushlightuserdata(L_, &ports_->spawn);
+            lua_pushcclosure(L_, shell::lua_iorun, 1);
+            lua_setfield(L_, -2, "iorun");
+        }
+        lua_pop(L_, 1);
+        lua_pushlightuserdata(L_, &ports_->spawn);
+        lua_pushcclosure(L_, shell::lua_execute, 1);
+        lua_setglobal(L_, "_LIBXPKG_EXEC_INHERIT");
         lua_getglobal(L_, "_LIBXPKG_MODULES");
         if (lua_type(L_, -1) == LUA_TTABLE) {
             lua_getfield(L_, -1, "fs");
@@ -1682,7 +1704,7 @@ public:
                 "# " + std::string(name) + " hook of " + ctx.pkg_name + "@" +
                     ctx.version + "\n");
         }
-        detail::HookCapture capture(L_, *hookOutput_, log);
+        detail::HookCapture capture(L_, *hookOutput_, log, ports_.get());
         if (!logProblem.empty()) {
             detail::warn_through_log_module(
                 L_, "hook output log unavailable (" + logProblem +

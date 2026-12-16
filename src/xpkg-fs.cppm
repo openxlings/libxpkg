@@ -93,9 +93,11 @@ void register_os_funcs(lua_State* L) {
     // sends the child's output to the log; a command that needs the terminal
     // (system.exec's `tty`) reaches this one under an internal name.
     // Deliberately not an os.* function: recipes should not depend on it.
-    lua_pushcfunction(L, shell::lua_execute);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_execute, 1);
     lua_setfield(L, -2, "execute");
-    lua_pushcfunction(L, shell::lua_execute);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_execute, 1);
     lua_setglobal(L, "_LIBXPKG_EXEC_INHERIT");
 
     // os.isdir(path) -> bool
@@ -241,7 +243,8 @@ void register_os_funcs(lua_State* L) {
     // os.iorun(cmd) -> string: stdout read through a pipe, stderr discarded.
     // Nothing is appended to the caller's line, so a redirect it carries
     // keeps its meaning and a quoted program path is not re-quoted.
-    lua_pushcfunction(L, shell::lua_iorun);
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushcclosure(L, shell::lua_iorun, 1);
     lua_setfield(L, -2, "iorun");
 
     lua_pop(L, 1); // pop os table

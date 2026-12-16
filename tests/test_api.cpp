@@ -6,6 +6,7 @@
 import std;
 import mcpplibs.xpkg;
 import mcpplibs.xpkg.executor;
+import mcpplibs.xpkg.shell;
 
 using namespace mcpplibs::xpkg;
 namespace fs = std::filesystem;
@@ -323,4 +324,49 @@ TEST(ApiExtractTest, ThePortIsCalledWithStripAndItsErrorIsRaised) {
     ASSERT_EQ(calls.size(), 2u);
     EXPECT_EQ(calls[0], "a.tar.gz -> out strip 1");
     EXPECT_EQ(calls[1], "bad.tar.gz -> out strip 0");
+}
+
+// ---- spawn: the host's process layer ----
+TEST(ApiSpawnTest, TheHostPortRunsSystemAndOsCommands) {
+    Recipe r(hook(R"LUA(
+        local out = system.run({ "probe", "capture" }, { capture = true }).out
+        assert(out == "captured", out)
+        system.exec({ "probe", "log" })
+        local ok, how, code = os.execute("echo exec")
+        assert(ok == true and how == "exit" and code == 0, tostring(ok) .. " " .. tostring(how) .. " " .. tostring(code))
+        local io = os.iorun("echo io")
+        assert(io == "io-out", io)
+    )LUA"));
+    std::vector<std::string> calls;
+    HostPorts ports;
+    ports.spawn = [&](const shell::Command& command, const shell::Streams& streams,
+                      const std::function<void(std::string_view)>& log) -> shell::Run {
+        const std::string what = command.argv.empty() ? command.line : command.argv.front();
+        const char* mode = streams.out == shell::Sink::File ? "file"
+                         : streams.out == shell::Sink::Capture ? "capture" : "inherit";
+        calls.push_back(what + ":" + mode);
+        shell::Run ran;
+        ran.status.kind = shell::Status::Kind::Exit;
+        ran.status.code = 0;
+        if (streams.out == shell::Sink::Capture)
+            ran.output = what == "echo io" ? "io-out" : "captured";
+        if ((streams.out == shell::Sink::File || streams.err == shell::Sink::File) && log)
+            log("logged " + what + "\n");
+        return ran;
+    };
+    auto exec = create_executor(r.file);
+    ASSERT_TRUE(exec.has_value()) << exec.error();
+    exec->set_host_ports(ports);
+    auto ctx = r.context();
+    ctx.hook_log = r.dir / "logs" / "install.log";
+    const auto result = exec->run_hook(HookType::Install, ctx);
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(calls.size(), 4u);
+    EXPECT_EQ(calls[0], "probe:capture");
+    EXPECT_EQ(calls[1], "probe:file");
+    EXPECT_EQ(calls[2], "echo exec:file");
+    EXPECT_EQ(calls[3], "echo io:capture");
+    const std::string log = read(ctx.hook_log);
+    EXPECT_NE(log.find("logged echo exec"), std::string::npos) << log;
+    EXPECT_NE(log.find("logged probe"), std::string::npos) << log;
 }

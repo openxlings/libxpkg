@@ -61,7 +61,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       XLINGS_NON_INTERACTIVE: '1'
-      MCPP_VERSION: 2026.11.22.1
+      # The mcpp xlings' own CI builds with. 2026.11.22.1 cannot initialize a
+      # fresh registry beside xlings 2026.12.17.1 or later (its sandbox's
+      # `xlings self init` exits 127 on macOS and Windows).
+      MCPP_VERSION: 2026.12.13.2
     steps:
       - uses: actions/checkout@v4
 
@@ -86,12 +89,26 @@ jobs:
           "$env:USERPROFILE\.xlings\subos\current\bin" >> $env:GITHUB_PATH
           "$env:USERPROFILE\.xlings\bin" >> $env:GITHUB_PATH
 
+      # Into the home's SubOS (-g): a tool of this job, not a declaration of
+      # this project. In the checkout a plain install declares into the
+      # project, whose .xlings.json pins mcpp for Linux only.
+      # mcpp's registry takes the xlings mcpp ships (MCPP_VENDORED_XLINGS), not
+      # the newer one on PATH: the entry of xlings 2026.12.17.1 is a door
+      # without a client, and a copy of it alone in the registry exits 127
+      # (fixed by xlings 2026.12.18.1, design 2026-12-18 D177).
       - name: Install mcpp
         shell: bash
         run: |
-          xlings install "mcpp@${MCPP_VERSION}" -y
-          xlings use mcpp "${MCPP_VERSION}"
-          mcpp --version
+          xlings install -g "mcpp@${MCPP_VERSION}" -y
+          xlings use -g mcpp "${MCPP_VERSION}"
+          payload="$HOME/.xlings/data/xpkgs/xim-x-mcpp/${MCPP_VERSION}"
+          [[ "$RUNNER_OS" == Windows ]] && payload="$(cygpath -u "$USERPROFILE")/.xlings/data/xpkgs/xim-x-mcpp/${MCPP_VERSION}"
+          shipped="$payload/registry/bin/xlings"
+          [[ "$RUNNER_OS" == Windows ]] && shipped="$shipped.exe"
+          test -f "$shipped"
+          [[ "$RUNNER_OS" == Windows ]] && shipped="$(cygpath -w "$shipped")"
+          echo "MCPP_VENDORED_XLINGS=$shipped" >> "$GITHUB_ENV"
+          MCPP_VENDORED_XLINGS="$shipped" mcpp --version
 
       - name: Run the shell tests
         shell: bash

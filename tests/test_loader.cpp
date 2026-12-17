@@ -262,6 +262,9 @@ TEST(LoaderTest, LoadPackage_ExportsFull) {
     EXPECT_EQ(rt.abi, "linux-x86_64-glibc");
     std::vector<std::string> expectedLibdirs{"lib64", "lib", "usr/lib"};
     EXPECT_EQ(rt.libdirs, expectedLibdirs);
+    // Served by the runtime's loader by name, apart from `libdirs` (0.0.76).
+    std::vector<std::string> expectedHostLibdirs{"lib"};
+    EXPECT_EQ(rt.host_libdirs, expectedHostLibdirs);
 }
 
 // Partial declaration: only `loader` set, libdirs/abi omitted — must parse
@@ -280,6 +283,7 @@ TEST(LoaderTest, LoadPackage_ExportsLoaderOnly) {
     EXPECT_TRUE(rt.libdirs.empty());
     EXPECT_FALSE(rt.libdirs_declared);
     EXPECT_TRUE(rt.abi.empty());
+    EXPECT_TRUE(rt.host_libdirs.empty());
 }
 
 // `libdirs = {}` is a declaration, not an omission: the package exports no

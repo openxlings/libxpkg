@@ -116,6 +116,12 @@ struct ExecutionContext {
     // HookResult::output), and the ring buffer stands in for the file.
     // run_script() and apply_elfpatch_auto() ignore this field.
     fs::path hook_log;
+    // The resolver's records of the build dependencies (libxpkg 0.0.76), as
+    // resolved_deps is of the runtime ones, keyed by the spec as it appears in
+    // build_deps_list and given to every hook. Apart from resolved_deps on
+    // purpose: what elfpatch computes a closure from is resolved_deps alone, so
+    // a tool never reaches a product's search path.
+    std::unordered_map<std::string, ResolvedDep> resolved_build_deps;
 };
 
 // What a recipe is read for: its top level is told the platform and the
@@ -578,6 +584,19 @@ void inject_context(lua_State* L, const mcpplibs::xpkg::ExecutionContext& ctx) {
         lua_setfield(L, -2, dep_spec.c_str());
     }
     lua_setfield(L, -2, "resolved_deps");
+
+    // resolved_build_deps: the same shape, for the build dependencies.
+    lua_newtable(L);
+    for (auto& [dep_spec, r] : ctx.resolved_build_deps) {
+        lua_newtable(L);
+        set_string_field(L, "name",        r.name);
+        set_string_field(L, "version",     r.version);
+        set_string_field(L, "install_dir", r.install_dir);
+        set_string_field(L, "source",      r.source);
+        push_string_array(r.libdirs, "libdirs");
+        lua_setfield(L, -2, dep_spec.c_str());
+    }
+    lua_setfield(L, -2, "resolved_build_deps");
 
     // self_exports: same shape as a single deps_exports entry. Empty
     // strings/arrays when the current package didn't declare exports.

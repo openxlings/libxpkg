@@ -162,6 +162,13 @@ struct ExportsRuntime {
     // (e.g. "linux-x86_64-glibc" vs "linux-x86_64-musl"). The consumer
     // can request a specific abi via `elfpatch.set({interp_from = ...})`.
     std::string abi;
+    // Directories of libraries the runtime's loader serves to every process by
+    // name (libxpkg 0.0.76): a host driver's user space, which opens its own
+    // libraries and its dependencies by bare name and carries no search path.
+    // Unlike `libdirs`, they enter no consumer's search path; the host puts
+    // them, then the package's runtime dependency closure, in the cache of the
+    // loader (xlings: `<glibc payload>/etc/ld.so.cache`).
+    std::vector<std::string> host_libdirs;
 };
 
 struct ExportsBlock {

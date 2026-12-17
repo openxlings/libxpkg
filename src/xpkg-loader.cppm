@@ -808,6 +808,7 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
             //           libdirs = { "lib64", "lib" },            -- non-default only;
             //                                                    -- {} exports none
             //           abi     = "linux-x86_64-glibc",          -- multi-libc only
+            //           host_libdirs = { "lib" },                -- served by name
             //       },
             //   }
             // Absence of `exports` (or any sub-field) means "use the default
@@ -835,6 +836,11 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
                     lua_getfield(L, rt_idx, "abi");
                     if (lua_type(L, -1) == LUA_TSTRING)
                         block.runtime.abi = lua_tostring(L, -1);
+                    lua_pop(L, 1);
+
+                    lua_getfield(L, rt_idx, "host_libdirs");
+                    if (lua_type(L, -1) == LUA_TTABLE)
+                        block.runtime.host_libdirs = parse_string_array(lua_gettop(L));
                     lua_pop(L, 1);
                 }
                 lua_pop(L, 1);  // pop runtime sub-table

@@ -3539,6 +3539,77 @@ TEST(ExecutorTest, PkgInfo_BuildDepReadsTheVariableXlingsExports) {
     fs::remove_all(temp);
 }
 
+// A build dependency is answered in config() as in install(), by name alone,
+// from the build records (0.0.76) -- not from the variables, which a host sets
+// around install() only -- and never enters the runtime records or a closure.
+TEST(ExecutorTest, PkgInfo_BuildDepReadsTheBuildRecordInEveryHook) {
+    const fs::path temp = make_temp_dir("libxpkg-build-record-");
+    const fs::path patchelf = temp / "store" / "xim-x-patchelf" / "0.18.0";
+    fs::create_directories(patchelf / "bin");
+
+    const fs::path pkg = write_hook_package(temp, "build-record",
+        "local pkginfo = import(\"xim.libxpkg.pkginfo\")\n"
+        "local elfpatch = import(\"xim.libxpkg.elfpatch\")\n"
+        "local function expect(...)\n"
+        "    local dep = pkginfo.build_dep(...)\n"
+        "    assert(dep ~= nil, tostring((...)) .. \" resolved to nothing\")\n"
+        "    assert(dep.path == [[" + patchelf.string() + "]], tostring(dep.path))\n"
+        "    assert(dep.version == \"0.18.0\", tostring(dep.version))\n"
+        "end\n"
+        "local function check()\n"
+        "    expect(\"xim:patchelf\")\n"
+        "    expect(\"patchelf\")\n"
+        "    expect(\"xim:patchelf\", \"0.18.0\")\n"
+        "    assert(pkginfo.resolved_dep(\"xim:patchelf\") == nil, \"a build record is no runtime record\")\n"
+        "    for _, p in ipairs(elfpatch.closure_lib_paths()) do\n"
+        "        assert(not p:find(\"patchelf\", 1, true), \"a tool reached the closure: \" .. p)\n"
+        "    end\n"
+        "    return true\n"
+        "end\n"
+        "function install() return check() end\n"
+        "function config() return check() end\n");
+
+    for (const auto hook : {HookType::Install, HookType::Config}) {
+        auto exec = create_executor(pkg);
+        ASSERT_TRUE(exec.has_value()) << exec.error();
+        auto ctx = make_context(temp / "install", "linux");
+        ctx.dependency_store_roots = {temp / "store"};
+        ctx.build_deps_list = {"xim:patchelf@0.18.0"};
+        ctx.deps_list = ctx.build_deps_list;
+        ctx.resolved_build_deps["xim:patchelf@0.18.0"] = ResolvedDep {
+            .spec = "xim:patchelf@0.18.0", .name = "xim:patchelf", .version = "0.18.0",
+            .install_dir = patchelf.string(), .libdirs = {}, .source = "plan-exact" };
+        const auto result = exec->run_hook(hook, ctx);
+        EXPECT_TRUE(result.success) << result.error << "\n" << result.output;
+    }
+    fs::remove_all(temp);
+}
+
+// A record whose payload left the store (a later configuration, after a
+// clean-up) answers nil and says how to bring it back, rather than guessing.
+TEST(ExecutorTest, PkgInfo_BuildDepNamesAPayloadNoLongerInTheStore) {
+    const fs::path temp = make_temp_dir("libxpkg-build-record-gone-");
+    const fs::path pkg = write_hook_package(temp, "build-record-gone",
+        "local pkginfo = import(\"xim.libxpkg.pkginfo\")\n"
+        "function config()\n"
+        "    assert(pkginfo.build_dep(\"xim:patchelf\") == nil)\n"
+        "    return true\n"
+        "end\n");
+    auto exec = create_executor(pkg);
+    ASSERT_TRUE(exec.has_value()) << exec.error();
+    auto ctx = make_context(temp / "install", "linux");
+    ctx.dependency_store_roots = {temp / "store"};
+    ctx.build_deps_list = {"xim:patchelf@0.18.0"};
+    ctx.resolved_build_deps["xim:patchelf@0.18.0"] = ResolvedDep {
+        .spec = "xim:patchelf@0.18.0", .name = "xim:patchelf", .version = "0.18.0",
+        .install_dir = (temp / "store" / "xim-x-patchelf" / "0.18.0").string(),
+        .libdirs = {}, .source = "plan-exact" };
+    const auto result = exec->run_hook(HookType::Config, ctx);
+    EXPECT_TRUE(result.success) << result.error << "\n" << result.output;
+    EXPECT_NE(result.output.find("not in the store any more"), std::string::npos) << result.output;
+    fs::remove_all(temp);
+}
+
 TEST(ExecutionBoundaryTest, FactoryDoesNotExecuteAnyRecipeLuaOnTheHost) {
     const auto temp = make_temp_dir("libxpkg-boundary-deferred-");
     const auto marker = temp / "top-level-ran";

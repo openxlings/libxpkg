@@ -200,6 +200,106 @@ end
 -- os.dirs, os.iorun and os.execute (so os.exec below) are the executor's C++
 -- functions, registered after this prelude runs (register_os_funcs); a command
 -- line reaches the shell only through xpkg-shell.cppm.
+-- io.popen(cmd [, "r"]) runs through the same process layer as os.execute and
+-- os.iorun. The C library's popen starts /bin/sh, which the system a program
+-- built for an image runs upon need not have (Windows has cmd), and what it
+-- starts is not the host's to route. The command runs to its end, its stdout
+-- is kept for the handle, its stderr goes to the hook log; the handle reads
+-- what was kept, in Lua 5.4's formats, and close() answers as os.execute does.
+-- Only the read mode exists: nothing can be written to a command that has
+-- already ended.
+do
+    local std_popen, std_type = io.popen, io.type
+    local methods = {}
+    local pipe = {
+        __index = methods,
+        __name = "FILE*",
+        __tostring = function(self) return self.closed and "file (closed)" or "file (pipe)" end,
+    }
+    local function live(self)
+        if self.closed then error("attempt to use a closed file", 3) end
+    end
+    local function take(self, format)
+        local data, at = self.data, self.at
+        if type(format) == "number" then
+            if at > #data then return nil end
+            local out = data:sub(at, at + format - 1)
+            self.at = at + #out
+            return out
+        end
+        local kind = tostring(format):gsub("^%*", ""):sub(1, 1)
+        if kind == "a" then
+            self.at = #data + 1
+            return data:sub(at)
+        elseif kind == "l" or kind == "L" then
+            if at > #data then return nil end
+            local stop = data:find("\n", at, true)
+            if not stop then
+                self.at = #data + 1
+                return data:sub(at)
+            end
+            self.at = stop + 1
+            return data:sub(at, kind == "L" and stop or stop - 1)
+        elseif kind == "n" then
+            local first, last, token = data:find("^%s*([+-]?0[xX][%x%.]+[pP]?[+-]?%d*)", at)
+            if not first then first, last, token = data:find("^%s*([+-]?[%d%.]+[eE]?[+-]?%d*)", at) end
+            local value = token and tonumber(token)
+            if not value then return nil end
+            self.at = last + 1
+            return value
+        end
+        error("bad argument #1 to 'read' (invalid format)", 3)
+    end
+    function methods.read(self, ...)
+        live(self)
+        local count = select("#", ...)
+        if count == 0 then return take(self, "l") end
+        local out = {}
+        for i = 1, count do
+            out[i] = take(self, (select(i, ...)))
+            if out[i] == nil then return table.unpack(out, 1, i) end
+        end
+        return table.unpack(out, 1, count)
+    end
+    function methods.lines(self, ...)
+        live(self)
+        local formats = table.pack(...)
+        return function()
+            if self.closed then error("file is already closed", 2) end
+            return methods.read(self, table.unpack(formats, 1, formats.n))
+        end
+    end
+    function methods.close(self)
+        live(self)
+        self.closed = true
+        if self.status == "exit" and self.code == 0 then return true, "exit", 0 end
+        return nil, self.status, self.code
+    end
+    pipe.__close = function(self) self.closed = true end
+    function methods.write() return nil, "Bad file descriptor", 9 end
+    function methods.seek() return nil, "Illegal seek", 29 end
+    function methods.flush(self) live(self) return self end
+    function methods.setvbuf(self) live(self) return true end
+
+    io.popen = function(cmd, mode)
+        if type(cmd) ~= "string" then
+            error("bad argument #1 to 'popen' (string expected, got " .. type(cmd) .. ")", 2)
+        end
+        mode = mode == nil and "r" or mode
+        if mode ~= "r" and mode ~= "w" then error("bad argument #2 to 'popen' (invalid mode)", 2) end
+        if mode == "w" then return nil, "popen: the write mode is not supported by the hook interface", 22 end
+        if not _LIBXPKG_SPAWN then return std_popen(cmd, mode) end
+        local status, code, output, message = _LIBXPKG_SPAWN(cmd, { capture = true })
+        if status == "failed" or status == "refused" then
+            return nil, message or "the command did not start", code
+        end
+        return setmetatable({ data = output, at = 1, status = status, code = code }, pipe)
+    end
+    io.type = function(value)
+        if getmetatable(value) == pipe then return value.closed and "closed file" or "file" end
+        return std_type(value)
+    end
+end
 os.sleep = function(ms) end  -- stub
 os.cd = function(dir)
     if not dir then return false end

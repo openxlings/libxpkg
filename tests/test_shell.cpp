@@ -151,6 +151,40 @@ TEST(ShellTest, OsIorunAndOsExecuteRunTheLineAsWritten) {
     fs::remove_all(temp);
 }
 
+// io.popen on the system's own layer (no host port): the listing a recipe reads
+// line by line, and the status its close() answers. `dir /b` is what llvm's recipe
+// runs on Windows (xlings#775).
+TEST(ShellTest, IoPopenReadsTheListingOfACommandAndAnswersItsStatus) {
+    const fs::path temp = make_temp_dir("libxpkg-shell-popen-");
+    const fs::path tool = make_tool(temp);
+    const fs::path pkg = temp / "popen.lua";
+    write_text(pkg,
+        "package = { name = \"popen\", xpm = { linux = { [\"0.0.1\"] = {} } } }\n"
+        "function install()\n"
+        "    local f = io.popen([==[" + quoted(tool) + " \"x y\"]==])\n"
+        "    print('POPEN', f ~= nil, f and f:read('l'))\n"
+        "    print('CLOSE', f:close())\n"
+        "    local g = io.popen('exit 5')\n"
+        "    print('FAIL', g:close())\n"
+        "    return true\n"
+        "end\n");
+
+    auto exec = create_executor(pkg);
+    ASSERT_TRUE(exec.has_value()) << exec.error();
+    ExecutionContext ctx;
+    ctx.pkg_name = "popen";
+    ctx.version = "0.0.1";
+    ctx.platform = kWindows ? "windows" : "linux";
+    ctx.install_dir = temp / "install";
+    const auto result = exec->run_hook(HookType::Install, ctx);
+    ASSERT_TRUE(result.success) << result.error << "\n" << result.output;
+    EXPECT_NE(result.output.find("POPEN\ttrue\thello-from-tool x y"), std::string::npos) << result.output;
+    EXPECT_NE(result.output.find("CLOSE\ttrue\texit\t0"), std::string::npos) << result.output;
+    EXPECT_NE(result.output.find("FAIL\tnil\texit\t5"), std::string::npos) << result.output;
+
+    fs::remove_all(temp);
+}
+
 // ---- A program and its arguments, no shell between (design 2026-11-27 §9.6) ----
 
 namespace {

@@ -370,3 +370,66 @@ TEST(ApiSpawnTest, TheHostPortRunsSystemAndOsCommands) {
     EXPECT_NE(log.find("logged echo exec"), std::string::npos) << log;
     EXPECT_NE(log.find("logged probe"), std::string::npos) << log;
 }
+
+// io.popen is the C library's popen in Lua's own table: it starts /bin/sh, which the
+// system an image runs upon (Windows) does not have. It runs through the port, as
+// os.iorun does, and its handle reads what the port captured.
+TEST(ApiSpawnTest, IoPopenRunsThroughTheHostPortAndItsHandleReadsTheOutput) {
+    Recipe r(hook(R"LUA(
+        local f = io.popen("list")
+        assert(f ~= nil and io.type(f) == "file", "io.popen answered " .. tostring(f))
+        local names = {}
+        for line in f:lines() do names[#names + 1] = line end
+        assert(#names == 3 and names[1] == "clang.exe" and names[3] == "last", table.concat(names, "|"))
+        local ok, how, code = f:close()
+        assert(ok == true and how == "exit" and code == 0, tostring(ok) .. tostring(how) .. tostring(code))
+        assert(io.type(f) == "closed file")
+        assert(not pcall(f.read, f))
+
+        local g = io.popen("list", "r")
+        assert(g:read("l") == "clang.exe", "first line")
+        assert(g:read("L") == "lld-link.exe\n", "line with its end")
+        assert(g:read(2) == "la", "two bytes")
+        assert(g:read("a") == "st\n", "the rest")
+        assert(g:read("a") == "", "at the end a reads empty")
+        assert(g:read("l") == nil, "at the end l reads nil")
+        g:close()
+
+        local n = io.popen("number")
+        assert(n:read("n") == 42 and n:read("n") == nil)
+        n:close()
+
+        local failing = io.popen("fails")
+        assert(failing:read("a") == "partial\n", "the output of a failed command is kept")
+        local fok, fhow, fcode = failing:close()
+        assert(fok == nil and fhow == "exit" and fcode == 3, tostring(fok) .. tostring(fhow) .. tostring(fcode))
+
+        local none, why = io.popen("nostart")
+        assert(none == nil and why == "no such program", tostring(none) .. tostring(why))
+        local w, wwhy = io.popen("list", "w")
+        assert(w == nil and wwhy:find("write mode", 1, true), tostring(wwhy))
+        assert(not pcall(io.popen, "list", "x"))
+        assert(io.type(42) == nil)
+    )LUA"));
+    std::vector<std::string> calls;
+    HostPorts ports;
+    ports.spawn = [&](const shell::Command& command, const shell::Streams& streams,
+                      const std::function<void(std::string_view)>&) -> shell::Run {
+        const std::string what = command.argv.empty() ? command.line : command.argv.front();
+        calls.push_back(what + (streams.out == shell::Sink::Capture ? ":capture" : ":other"));
+        shell::Run ran;
+        ran.status.kind = shell::Status::Kind::Exit;
+        ran.status.code = 0;
+        if (what == "list") ran.output = "clang.exe\nlld-link.exe\nlast\n";
+        else if (what == "number") ran.output = " 42 x";
+        else if (what == "fails") { ran.output = "partial\n"; ran.status.code = 3; }
+        else if (what == "nostart") { ran.status.kind = shell::Status::Kind::Failed; ran.status.code = 2; ran.status.message = "no such program"; }
+        return ran;
+    };
+    const auto result = r.install(ports);
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_GE(calls.size(), 5u);
+    for (const auto& call : calls)
+        if (call.starts_with("nostart") || call.starts_with("list") || call.starts_with("number") || call.starts_with("fails"))
+            EXPECT_TRUE(call.ends_with(":capture")) << call;
+}

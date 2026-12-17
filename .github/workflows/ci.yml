@@ -61,7 +61,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       XLINGS_NON_INTERACTIVE: '1'
-      MCPP_VERSION: 2026.11.22.1
+      # The mcpp xlings' own CI builds with. 2026.11.22.1 cannot initialize a
+      # fresh registry beside xlings 2026.12.17.1 or later (its sandbox's
+      # `xlings self init` exits 127 on macOS and Windows).
+      MCPP_VERSION: 2026.12.13.2
     steps:
       - uses: actions/checkout@v4
 

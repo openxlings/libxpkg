@@ -86,11 +86,14 @@ jobs:
           "$env:USERPROFILE\.xlings\subos\current\bin" >> $env:GITHUB_PATH
           "$env:USERPROFILE\.xlings\bin" >> $env:GITHUB_PATH
 
+      # Into the home's SubOS (-g): a tool of this job, not a declaration of
+      # this project. In the checkout a plain install declares into the
+      # project, whose .xlings.json pins mcpp for Linux only.
       - name: Install mcpp
         shell: bash
         run: |
-          xlings install "mcpp@${MCPP_VERSION}" -y
-          xlings use mcpp "${MCPP_VERSION}"
+          xlings install -g "mcpp@${MCPP_VERSION}" -y
+          xlings use -g mcpp "${MCPP_VERSION}"
           mcpp --version
 
       - name: Run the shell tests

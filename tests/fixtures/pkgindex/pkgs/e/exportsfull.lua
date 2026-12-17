@@ -3,7 +3,7 @@
 package = {
     spec = "1",
     name = "exportsfull",
-    description = "Fixture: exports.runtime with loader+libdirs+abi",
+    description = "Fixture: exports.runtime with loader+libdirs+abi+host_libdirs",
     licenses = {"MIT"},
     repo = "https://example.com/exportsfull",
     type = "package",
@@ -17,6 +17,7 @@ package = {
                     loader  = "lib64/ld-linux-x86-64.so.2",
                     libdirs = { "lib64", "lib", "usr/lib" },
                     abi     = "linux-x86_64-glibc",
+                    host_libdirs = { "lib" },
                 },
             },
             ["latest"] = { ref = "1.0.0" },

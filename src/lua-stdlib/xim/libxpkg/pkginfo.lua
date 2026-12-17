@@ -281,8 +281,10 @@ end
 -- package's own declared deps, so "is there a second record with this bare
 -- name" is decidable here. That is exactly what makes it different from the
 -- explicit store roots below, where refusing to guess IS the right answer.
-function M.resolved_dep(dep_name, dep_version)
-    local t = _RUNTIME and _RUNTIME.resolved_deps
+--
+-- The build records (`_RUNTIME.resolved_build_deps`, libxpkg 0.0.76) answer
+-- the same way, through _record_in; `what` names the call in a message.
+local function _record_in(t, dep_name, dep_version, what)
     if type(t) ~= "table" then return nil end
     local ns, bare = _parse_namespace(dep_name)
     if not ns then
@@ -298,10 +300,10 @@ function M.resolved_dep(dep_name, dep_version)
                 if candidate then
                     local log = _get_log()
                     if log then
-                        log.error("dep_install_dir(%s): ambiguous -- %s and %s "
+                        log.error("%s(%s): ambiguous -- %s and %s "
                                   .. "both provide this name. Pass the "
                                   .. "namespaced coordinate, as declared.",
-                                  tostring(dep_name), tostring(candidate_name),
+                                  what, tostring(dep_name), tostring(candidate_name),
                                   tostring(canonical))
                     end
                     return nil, "ambiguous"
@@ -329,6 +331,11 @@ function M.resolved_dep(dep_name, dep_version)
         end
     end
     return nil
+end
+
+function M.resolved_dep(dep_name, dep_version)
+    return _record_in(_RUNTIME and _RUNTIME.resolved_deps, dep_name, dep_version,
+                      "dep_install_dir")
 end
 
 -- Where a dependency actually lives.
@@ -508,59 +515,81 @@ end
 -- ─────────────────────────────────────────────────────────────────────
 -- build_dep API
 -- ─────────────────────────────────────────────────────────────────────
--- Returns metadata about a build-time dep available to the current
--- install hook. Build deps are payloads xlings ensured are present in
--- the xpkgs store but did NOT activate in subos workspace. Use this
--- API instead of relying on PATH / shims when the consumer needs an
--- ABSOLUTE PATH or wants explicit version selection independent of
--- the user's active workspace.
+-- A build dependency's payload, in every hook. Build dependencies are payloads
+-- xlings put in the store for this package but did not activate in a
+-- workspace; this is how a hook names one by an absolute path, independent of
+-- the user's active versions.
 --
---   local gcc = pkginfo.build_dep("gcc")
---   -- gcc.path    : install_dir of the chosen build dep version
---   -- gcc.bin     : <install_dir>/bin
---   -- gcc.version : resolved version string
+--   local patchelf = pkginfo.build_dep("xim:patchelf")
+--   -- patchelf.path    : install_dir of the resolved version
+--   -- patchelf.bin     : <install_dir>/bin
+--   -- patchelf.version : the resolved version
 --
 -- Resolution order:
---   1. Env var XLINGS_BUILDDEP_<UPPER_NAME>_PATH (injected by the
---      xlings installer when the consumer's `build` deps were resolved
---      to a concrete version). <UPPER_NAME> is the dep's bare name --
---      namespace and @version dropped, then upper-cased with every
---      non-alphanumeric mapped to `_` -- exactly as xlings derives it, so
---      "xim:7zip", "7zip" and "xim:7zip@26.02" all read XLINGS_BUILDDEP_7ZIP_PATH.
---   2. Fallback: scan xpkgs the same way `dep_install_dir` does.
---      Returns highest available version when version is omitted.
+--   1. The build record (libxpkg 0.0.76): `_RUNTIME.resolved_build_deps`, the
+--      resolver's answer for each declared build dependency, given to
+--      install(), config() and a later configuration alike. A name is matched
+--      as for the runtime records: the coordinate as declared, a bare name
+--      when one record has it, a version when the resolved one satisfies it.
+--      A record whose payload is no longer in the store answers nil, said.
+--   2. XLINGS_BUILDDEP_<UPPER_NAME>_PATH, set around install() by every host
+--      (and by hosts before 0.0.76 the only answer). <UPPER_NAME> is the bare
+--      name -- namespace and @version dropped, upper-cased, every
+--      non-alphanumeric mapped to `_` -- as xlings derives it, so "xim:7zip",
+--      "7zip" and "xim:7zip@26.02" all read XLINGS_BUILDDEP_7ZIP_PATH.
+--   3. dep_install_dir: the runtime records, then the host's explicit stores.
 --
--- Returns nil if the build dep is not available.
+-- Returns nil if the build dep is not available. Nothing falls back to PATH.
 function M.build_dep(dep_name, dep_version)
     local log = _get_log()
     if not dep_name or dep_name == "" then return nil end
 
-    -- Must spell the name the way xlings does when it exports the variable
-    -- (installer.cpp): drop from the first '@', then up to and including the
-    -- first ':', then upper-case alphanumerics and map the rest to '_'.
-    local function _env_name(s)
-        local at = s:find("@", 1, true)
-        if at then s = s:sub(1, at - 1) end
-        local colon = s:find(":", 1, true)
-        if colon then s = s:sub(colon + 1) end
-        return (s:gsub("[^%w]", "_")):upper()
-    end
-    local env_key  = "XLINGS_BUILDDEP_" .. _env_name(dep_name) .. "_PATH"
-    local env_path = os.getenv(env_key)
-    local install_dir
-    if env_path and env_path ~= "" and os.isdir(env_path) then
-        install_dir = env_path
-        if log then log.debug("build_dep %s -> %s (via %s)",
-            dep_name, env_path, env_key) end
+    local install_dir, resolved_ver
+    local rec, why = _record_in(_RUNTIME and _RUNTIME.resolved_build_deps,
+                                dep_name, dep_version, "build_dep")
+    if why == "ambiguous" then return nil end
+    if rec then
+        if not (rec.install_dir and rec.install_dir ~= ""
+                and os.isdir(rec.install_dir)) then
+            if log then
+                log.error("build_dep(%s): %s@%s is not in the store any more "
+                          .. "(%s); `xlings install %s --reconfig` brings it "
+                          .. "back", tostring(dep_name), tostring(rec.name),
+                          tostring(rec.version), tostring(rec.install_dir),
+                          tostring(M.name() or "this package"))
+            end
+            return nil
+        end
+        install_dir, resolved_ver = rec.install_dir, rec.version
+        if log then log.debug("build_dep %s -> %s (build record)",
+            dep_name, install_dir) end
     else
-        install_dir = M.dep_install_dir(dep_name, dep_version)
-        if log then log.debug("build_dep %s -> %s (via scan)",
-            dep_name, tostring(install_dir)) end
+        -- Must spell the name the way xlings does when it exports the
+        -- variable: drop from the first '@', then up to and including the
+        -- first ':', then upper-case alphanumerics and map the rest to '_'.
+        local function _env_name(s)
+            local at = s:find("@", 1, true)
+            if at then s = s:sub(1, at - 1) end
+            local colon = s:find(":", 1, true)
+            if colon then s = s:sub(colon + 1) end
+            return (s:gsub("[^%w]", "_")):upper()
+        end
+        local env_key  = "XLINGS_BUILDDEP_" .. _env_name(dep_name) .. "_PATH"
+        local env_path = os.getenv(env_key)
+        if env_path and env_path ~= "" and os.isdir(env_path) then
+            install_dir = env_path
+            if log then log.debug("build_dep %s -> %s (via %s)",
+                dep_name, env_path, env_key) end
+        else
+            install_dir = M.dep_install_dir(dep_name, dep_version)
+            if log then log.debug("build_dep %s -> %s (via dep_install_dir)",
+                dep_name, tostring(install_dir)) end
+        end
     end
 
     if not install_dir then return nil end
 
-    local resolved_ver = dep_version
+    if not resolved_ver or resolved_ver == "" then resolved_ver = dep_version end
     if not resolved_ver or resolved_ver == "" then
         -- The install_dir's leaf is the version (xpkgs/<store>/<ver>).
         resolved_ver = path.filename(install_dir)

@@ -325,6 +325,12 @@ struct HostPorts {
     // Start commands through the host's own process layer (libxpkg 0.0.75).
     // Absent, the hooks use this library's own for the system it was built for.
     shell::HostSpawn spawn;
+    // A variable of the environment the hook's programs receive (libxpkg
+    // 0.0.78), nothing when they have none: `os.getenv` answers from it. A host
+    // that keeps that environment apart from its own process's -- a library
+    // inside another program -- lends it, with `spawn`. Absent, `os.getenv` is
+    // the C library's.
+    std::function<std::optional<std::string>(std::string_view name)> getenv;
 };
 
 struct InstallRequest {
@@ -1129,6 +1135,28 @@ int lua_spawn(lua_State* L) {
     return 4;
 }
 
+// os.getenv(name): the host's answer (HostPorts.getenv), else the C
+// library's. Upvalue 1 is the executor's HostPorts, upvalue 2 Lua's own getenv.
+int lua_getenv(lua_State* L) {
+    const auto* ports = static_cast<const mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    if (!ports || !ports->getenv) {
+        lua_pushvalue(L, lua_upvalueindex(2));
+        lua_insert(L, 1);
+        lua_call(L, lua_gettop(L) - 1, 1);
+        return 1;
+    }
+    const char* name = luaL_checkstring(L, 1);
+    std::optional<std::string> value;
+    try {
+        value = ports->getenv(name);
+    } catch (const std::exception& e) {
+        return luaL_error(L, "os.getenv(%s): %s", name, e.what());
+    }
+    if (value) lua_pushlstring(L, value->data(), value->size());
+    else lua_pushnil(L);
+    return 1;
+}
+
 // fs.extract(archive, dir, { strip = n }): the host's extractor (its port),
 // as an action. Upvalue 1 is the executor's HostPorts.
 int lua_extract(lua_State* L) {
@@ -1567,6 +1595,12 @@ class PackageExecutor {
             lua_pushlightuserdata(L_, &ports_->spawn);
             lua_pushcclosure(L_, shell::lua_iorun, 1);
             lua_setfield(L_, -2, "iorun");
+            // Before the recipe is read: an environment of spec 3 takes its
+            // os.getenv from here.
+            lua_pushlightuserdata(L_, ports_.get());
+            lua_getfield(L_, -2, "getenv");
+            lua_pushcclosure(L_, detail::lua_getenv, 2);
+            lua_setfield(L_, -2, "getenv");
         }
         lua_pop(L_, 1);
         lua_pushlightuserdata(L_, &ports_->spawn);

@@ -371,6 +371,37 @@ TEST(ApiSpawnTest, TheHostPortRunsSystemAndOsCommands) {
     EXPECT_NE(log.find("logged probe"), std::string::npos) << log;
 }
 
+// A host that keeps its programs' environment apart from its own lends it (libxpkg 0.0.78):
+// os.getenv answers from the port, a variable the host removed is absent although this
+// process has it, and the C library's answers without the port.
+TEST(ApiEnvironmentTest, OsGetenvAnswersFromTheHostPort) {
+    Recipe r(hook(R"LUA(
+        assert(os.getenv("XPKG_STATED") == "from-host", tostring(os.getenv("XPKG_STATED")))
+        assert(os.getenv("PATH") == nil, "the host removed PATH: " .. tostring(os.getenv("PATH")))
+    )LUA"));
+    std::vector<std::string> asked;
+    HostPorts ports;
+    ports.getenv = [&](std::string_view name) -> std::optional<std::string> {
+        asked.emplace_back(name);
+        if (name == "XPKG_STATED") return std::string("from-host");
+        return std::nullopt;
+    };
+    const auto result = r.install(ports);
+    ASSERT_TRUE(result.success) << result.error;
+    EXPECT_NE(std::ranges::find(asked, "XPKG_STATED"), asked.end());
+    EXPECT_NE(std::ranges::find(asked, "PATH"), asked.end());
+}
+
+TEST(ApiEnvironmentTest, WithoutThePortOsGetenvIsTheCLibrarys) {
+    Recipe r(hook(R"LUA(
+        assert(os.getenv("PATH") ~= nil, "PATH")
+        assert(os.getenv("XPKG_NO_SUCH_VARIABLE_78") == nil)
+        assert(not pcall(os.getenv), "a name is required")
+    )LUA"));
+    const auto result = r.install();
+    ASSERT_TRUE(result.success) << result.error;
+}
+
 // io.popen is the C library's popen in Lua's own table: it starts /bin/sh, which the
 // system an image runs upon (Windows) does not have. It runs through the port, as
 // os.iorun does, and its handle reads what the port captured.

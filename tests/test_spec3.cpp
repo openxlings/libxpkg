@@ -55,6 +55,28 @@ HookResult install(const fs::path& recipe, const ExecutionContext& ctx) {
 
 } // namespace
 
+// The environment of spec 3 takes os.getenv when the recipe is read: the host's port answers
+// in its hooks (libxpkg 0.0.78).
+TEST(Spec3EnvTest, OsGetenvAnswersFromTheHostPort) {
+    Index index;
+    auto recipe = index.recipe(R"LUA(
+function install()
+    assert(os.getenv("XPKG_STATED") == "from-host", tostring(os.getenv("XPKG_STATED")))
+    return true
+end
+)LUA");
+    auto exec = create_executor(recipe);
+    ASSERT_TRUE(exec.has_value()) << exec.error();
+    HostPorts ports;
+    ports.getenv = [](std::string_view name) -> std::optional<std::string> {
+        if (name == "XPKG_STATED") return std::string("from-host");
+        return std::nullopt;
+    };
+    exec->set_host_ports(ports);
+    auto result = exec->run_hook(HookType::Install, index.context());
+    EXPECT_TRUE(result.success) << result.error;
+}
+
 // HOOK-ENV-SPEC3: none of the compatibility layer, none of Lua's file and
 // process functions; the computing part and the modules.
 TEST(Spec3EnvTest, TheCompatibilityLayerAndLuasIoAreNotThere) {

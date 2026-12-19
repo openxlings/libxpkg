@@ -104,9 +104,9 @@ return {
             { "error", "declaration", "log.error(fmt, ...)", "a notice to the user, shown after the summary" },
         } },
         { name = "xvm", summary = "what the home registers", entries = {
-            { "add",      "declaration", "xvm.add(name [, opt])", "register a program, library or version; opt.completion: the program's shell completion files; opt.file, opt.format, opt.runner: its startable file, its program format and the runner that starts it (0.0.70)" },
+            { "add",      "declaration", "xvm.add(name [, opt])", "register a program, library or version; opt.completion: the program's shell completion files; opt.file, opt.format, opt.runner: its startable file, its program format and the runner that starts it (0.0.70); opt.flavor: the word it is registered under beside another distribution's line, its version `<version>-<flavor>` (0.0.79)" },
             { "files",    "declaration", "xvm.files(opt)", "place a file of the payload into the SubOS" },
-            { "remove",   "declaration", "xvm.remove(name [, version])", "unregister it" },
+            { "remove",   "declaration", "xvm.remove(name [, version])", "unregister it; `version` may be `{ version, flavor }` as xvm.add named it (0.0.79)" },
             { "use",      "declaration", "xvm.use(name, version)", "make a version the active one" },
             { "setup",    "declaration", "xvm.setup(name, opt)", "register a package's programs, libraries and headers at once" },
             { "teardown", "declaration", "xvm.teardown(name, opt)", "unregister what setup registered" },

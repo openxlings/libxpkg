@@ -165,13 +165,36 @@ local function _check_program_file(name, opt)
     end
 end
 
+-- A flavor (spec 7.2, libxpkg 0.0.79): the word a release registers a name
+-- under when another distribution's line registers the same name -- `musl`
+-- for musl-gcc's `gcc`, `zulu` for Zulu's `java`. The host's version is
+-- `<version>-<flavor>`, composed here and nowhere else, and the flavor is
+-- recorded with the registration, so that a request with no flavor selects
+-- the unflavored line and a prerelease (`-rc1`, `-2026.12.19`) is not read as
+-- one. A flavor begins with a letter: a version's own prerelease may begin
+-- with a digit, a flavor never does.
+local function _flavored(where, name, version, flavor)
+    if flavor == nil or flavor == "" then return version, "" end
+    if type(flavor) ~= "string" or not flavor:match("^[a-z][a-z0-9]*$") and not flavor:match("^[a-z][a-z0-9]*%-[a-z0-9%-]*[a-z0-9]$") then
+        error(string.format("%s(%q): flavor is a lowercase word that begins with a letter (musl, aarch64-musl, zulu), not %q",
+            where, name, tostring(flavor)), 3)
+    end
+    if version == "" then
+        error(string.format("%s(%q): a flavor needs a version to qualify", where, name), 3)
+    end
+    return version .. "-" .. flavor, flavor
+end
+
 function M.add(name, opt)
     opt = opt or {}
     _check_program_file(name, opt)
+    local version, flavor = _flavored("xvm.add", name,
+        opt.version or (_RUNTIME and _RUNTIME.version) or "", opt.flavor)
     local entry = {
         op = "add",
         name = name,
-        version  = opt.version or (_RUNTIME and _RUNTIME.version) or "",
+        version  = version,
+        flavor   = flavor,
         bindir   = opt.bindir  or (_RUNTIME and _RUNTIME.install_dir) or "",
         alias    = opt.alias or "",
         type     = opt.type or "",
@@ -225,7 +248,13 @@ function M.files(opt)
     })
 end
 
+-- `version` is the version a release registered, or `{ version, flavor }`
+-- naming it as xvm.add did (the version defaults to the package's).
 function M.remove(name, version)
+    if type(version) == "table" then
+        version = _flavored("xvm.remove", name,
+            version.version or (_RUNTIME and _RUNTIME.version) or "", version.flavor)
+    end
     local log = _get_log()
     if log then log.debug("xvm remove %s %s", name, version or "") end
     table.insert(_XVM_OPS, {op = "remove", name = name, version = version or ""})

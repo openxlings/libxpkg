@@ -2507,6 +2507,34 @@ TEST(ExecutorTest, XvmAdd_CarriesInjectedArgsInOrder) {
     fs::remove_all(dir);
 }
 
+// A flavor (spec §7.2, libxpkg 0.0.79): the host's version is composed here,
+// `<version>-<flavor>`, and the flavor travels with the operation; removal
+// names it the same way. A flavor is a lowercase word that begins with a
+// letter, so a prerelease that begins with a digit is never read as one.
+TEST(ExecutorTest, XvmAdd_AFlavorQualifiesTheVersionAndIsRecorded) {
+    auto dir = fs::temp_directory_path() / "libxpkg_flavor";
+    fs::remove_all(dir);
+    auto ops = ops_from_config(dir,
+        "    xvm.add(\"gcc\", { version = \"16.1.0\", flavor = \"musl\", binding = \"xim-musl-gnu-gcc@16.1.0-musl\" })\n"
+        "    xvm.add(\"java\", { flavor = \"aarch64-musl\" })\n"
+        "    xvm.add(\"x86_64-linux-musl-gcc\", { version = \"16.1.0\" })\n"
+        "    xvm.remove(\"gcc\", { version = \"16.1.0\", flavor = \"musl\" })\n"
+        "    for _, bad in ipairs({ \"Musl\", \"2026\", \"-musl\", \"musl-\", 7 }) do\n"
+        "        assert(not pcall(xvm.add, \"gcc\", { version = \"16.1.0\", flavor = bad }), tostring(bad))\n"
+        "    end");
+    ASSERT_EQ(ops.size(), 4u);
+    EXPECT_EQ(ops[0].version, "16.1.0-musl");
+    EXPECT_EQ(ops[0].flavor, "musl");
+    EXPECT_EQ(ops[0].binding, "xim-musl-gnu-gcc@16.1.0-musl");
+    EXPECT_EQ(ops[1].version, "1.0.0-aarch64-musl");
+    EXPECT_EQ(ops[1].flavor, "aarch64-musl");
+    EXPECT_EQ(ops[2].version, "16.1.0");
+    EXPECT_TRUE(ops[2].flavor.empty());
+    EXPECT_EQ(ops[3].op, "remove");
+    EXPECT_EQ(ops[3].version, "16.1.0-musl");
+    fs::remove_all(dir);
+}
+
 TEST(ExecutorTest, XvmFiles_DerivesADistinctTargetPerDeclaration) {
     auto dir = fs::temp_directory_path() / "libxpkg_files_sugar";
     fs::remove_all(dir);

@@ -227,9 +227,10 @@ int entry_line(std::string_view text, std::string_view platform, std::string_vie
     return at == std::string_view::npos ? 0 : line_of(text, at);
 }
 
-// The one host architecture of a platform that has one (§4.4, design
-// 2026-11-27 §5.3): today macOS arm64 and Windows x86_64. Empty for a
-// platform with several (linux).
+// The architecture an unstated entry of a platform is (§4.4, design
+// 2026-11-27 §5.3): macOS arm64, and Windows x86_64, whose artifacts before
+// Windows on ARM64 had a host are all x86_64's. Empty for linux, where an
+// entry states its architectures.
 std::string_view single_host_arch(std::string_view platform) {
     if (platform == "macosx") return "aarch64";
     if (platform == "windows") return "x86_64";

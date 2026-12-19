@@ -226,7 +226,7 @@ struct XvmOp {
     std::string program;
 
     // A program's startable file and how it is started (libxpkg 0.0.70, xpkg
-    // §7.2): `file` is relative to the payload root and may hold `${arch}`,
+    // §7): `file` is relative to the payload root and may hold `${arch}`,
     // which the host expands; `format` is its program format (empty: the
     // host's native one); `runner` is the runner's package with an optional
     // version condition in the `deps` grammar (`xim:okrun>=0.7.1`,
@@ -234,6 +234,11 @@ struct XvmOp {
     std::string file;
     std::string format;
     std::string runner;
+
+    // The flavor the release registers this name under (libxpkg 0.0.79, xpkg
+    // §7.2): `version` is then `<the release's version>-<flavor>`, composed by
+    // xvm.add; empty for a registration with none.
+    std::string flavor;
 
     // Arguments injected ahead of the user's own when a program shim
     // dispatches. Separate from `alias` on purpose: the only way to inject
@@ -1956,6 +1961,7 @@ public:
                 op.file       = read_field("file");
                 op.format     = read_field("format");
                 op.runner     = read_field("runner");
+                op.flavor     = read_field("flavor");
 
                 // Read args array (ordered; empty when absent)
                 lua_getfield(L_, -1, "args");

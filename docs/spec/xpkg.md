@@ -1,6 +1,6 @@
 # The xpkg format
 
-> Status: in force. This is the specification of libxpkg 0.0.78.
+> Status: in force. This is the specification of libxpkg 0.0.79.
 > Source: libxpkg `docs/spec/xpkg.md` (https://github.com/openxlings/libxpkg),
 > where it is edited. A copy, byte for byte the one of the libxpkg version
 > xlings builds with, is xlings `docs/specs/xpkg.md`
@@ -288,15 +288,24 @@ An entry with an artifact states which architectures it ships:
 - An architecture an entry does not list is not this entry's: the host names
   the package and its architecture before anything is downloaded, and for a
   closure names every package that has no artifact for it, at once.
+- **A request is answered among the architecture's versions (libxpkg
+  0.0.79).** One platform's table holds the versions of every architecture,
+  and a version may be built for some of them. A request with no version, a
+  range or a prefix is answered among the versions whose entry serves the
+  host's architecture -- it lists that architecture, or states none -- and
+  among all of them when none does, so that the install names where the
+  version is built. A version named outright is that version. A recipe
+  therefore states a version's architectures in its entry, and does not
+  delete, when it is read, the versions another architecture lacks.
 - "The same bytes" is a claim the payload rule checks on every listed
   architecture; a new host architecture adds a key to such entries.
 - A git repository (a URL ending in `.git`) is a source the hooks build, not
   an artifact: it names no architecture.
 - **spec `"3"`**: an entry with an artifact enumerates its architectures (the
-  first three rows) on a platform with more than one host architecture
-  (today: `linux`). On a platform with one (`macosx`: aarch64, `windows`:
-  x86_64), an unstated entry is that architecture's, and counts as it in
-  `archs` (§3.3). A recipe of spec 1 or 2 may leave it unstated;
+  first three rows) on `linux`. On `macosx` an unstated entry is aarch64's,
+  and on `windows` x86_64's -- every Windows artifact published before Windows
+  on ARM64 had a host is x86_64's; an aarch64 one states its architecture --
+  and counts as it in `archs` (§3.3). A recipe of spec 1 or 2 may leave it unstated;
   the checker reports `arch-unstated` (§8.4).
 
 ### 4.5 `source` (libxpkg 0.0.44)
@@ -324,6 +333,9 @@ host does not read its `strip`.
 An entry `{ ref = "<version>" }` makes its key another name of that version:
 `latest`, `lts`, `stable`. A host installs what it names, records the alias
 the user asked for, and an update follows the alias to what it names then.
+`latest` names the newest version; on an architecture the version it names
+has no build for, it is the newest version that architecture has, and the
+host says so (libxpkg 0.0.79, §4.4).
 An alias carries no `revision`; the entry it ends at does. An entry whose
 `ref` names its own key is that version (libxpkg 0.0.68), not a cycle; two
 versions naming each other are a cycle and an error.

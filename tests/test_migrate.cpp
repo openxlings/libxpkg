@@ -325,3 +325,122 @@ end
     EXPECT_TRUE(has(m.text, "out = system.run(\"uname -m\").out")) << m.text;
     EXPECT_EQ(std::ranges::count_if(m.left, [](const MigrationNote& n) { return n.name == "os.iorun"; }), 2);
 }
+
+// A program a hook starts for what the host does itself becomes the host's call, its arguments as they stood.
+TEST(MigrateTest, AProgramStartedForWhatTheHostDoesBecomesItsCall) {
+    const auto m = migrate_recipe(recipe(R"LUA(
+function install()
+    local dir = pkginfo.install_dir()
+    system.exec(string.format('tar -xzf "%s" -C "%s"', archive, dir))
+    system.exec(string.format([[tar -xf "%s" --strip-components=1 -C "%s"]], archive, dir .. "/share"))
+    system.exec(string.format('unzip -q -o "%s" -d "%s"', archive, path.join(dir, "bin")))
+    system.exec(string.format([[chmod +x "%s"]], dir .. "/" .. exe))
+    os.exec("chmod 755 \"" .. dst .. "\"")
+    os.exec("chmod +x " .. dir .. "/" .. exe)
+    os.iorun('chmod +x "' .. launcher .. '"')
+    local ok = pcall(system.exec, string.format('unzip -oq "%s" -d "%s"', archive, dir))
+    return ok
+end
+)LUA"), { .programs = true });
+    for (const std::string_view line : {
+             "    fs.extract(archive, dir)\n",
+             "    fs.extract(archive, dir .. \"/share\", { strip = 1 })\n",
+             "    fs.extract(archive, path.join(dir, \"bin\"))\n",
+             "    fs.chmod(dir .. \"/\" .. exe, \"+x\")\n",
+             "    fs.chmod(dst, \"755\")\n",
+             "    pcall(fs.chmod, launcher, \"+x\")\n",
+             "    local ok = pcall(fs.extract, archive, dir)\n",
+             "import(\"xim.libxpkg.fs\")\n" })
+        EXPECT_TRUE(has(m.text, line)) << line << m.text;
+    EXPECT_TRUE(m.left.empty()) << m.left.front().name;
+    EXPECT_EQ(m.rewritten, 8);
+    EXPECT_FALSE(has(m.text, "system.exec"));
+}
+
+// What stands beside it keeps its name and its spec.
+TEST(MigrateTest, TheProgramsAloneAreRewrittenWhereThatIsAsked) {
+    const auto m = migrate_recipe(recipe(R"LUA(
+function install()
+    os.tryrm(pkginfo.install_dir())
+    if os.isfile(file) then
+        os.exec("chmod +x \"" .. file .. "\"")
+    end
+    return true
+end
+)LUA"), { .programs = true });
+    EXPECT_TRUE(has(m.text, "os.tryrm(pkginfo.install_dir())"));
+    EXPECT_TRUE(has(m.text, "if os.isfile(file) then\n        fs.chmod(file, \"+x\")\n"));
+    EXPECT_TRUE(has(m.text, "spec = \"1\""));
+    EXPECT_FALSE(m.spec3);
+    EXPECT_FALSE(m.landing_removed);
+}
+
+// A part of a path in the format, and a value the recipe quotes for the shell.
+TEST(MigrateTest, AnArgumentIsTheValueTheShellWouldHaveSeen) {
+    const auto m = migrate_recipe(recipe(R"LUA(
+function install()
+    system.exec(string.format('chmod +x "%s/bin/xplr"', dir))
+    system.exec(string.format('chmod 755 "%s/runc"', pkginfo.install_dir()))
+    os.exec("chmod 0755 " .. quote(dir .. "/bin/" .. name))
+    system.exec("chmod +x " .. shell_quote(dir) .. "/a")
+    os.exec("unzip -q " .. shell.quote(archive) .. " -d " .. shell.quote(dir))
+end
+)LUA"), { .programs = true });
+    for (const std::string_view line : {
+             "    fs.chmod(dir .. \"/bin/xplr\", \"+x\")\n",
+             "    fs.chmod(pkginfo.install_dir() .. \"/runc\", \"755\")\n",
+             "    fs.chmod(dir .. \"/bin/\" .. name, \"0755\")\n",
+             "    fs.chmod(dir .. \"/a\", \"+x\")\n",
+             "    fs.extract(archive, dir)\n" })
+        EXPECT_TRUE(has(m.text, line)) << line << m.text;
+    EXPECT_TRUE(m.left.empty()) << m.left.front().name;
+}
+
+// Several files of one chmod are a call each.
+TEST(MigrateTest, AModeOfSeveralFilesIsACallForEach) {
+    const auto m = migrate_recipe(recipe(R"LUA(
+function install()
+    system.exec(string.format('chmod +x "%s" "%s"',
+        dir .. "/a", dir .. "/b"))
+    os.iorun("chmod 644 " .. one .. " " .. two)
+end
+)LUA"), { .programs = true });
+    EXPECT_TRUE(has(m.text, "    fs.chmod(dir .. \"/a\", \"+x\")\n    fs.chmod(dir .. \"/b\", \"+x\")\n")) << m.text;
+    EXPECT_TRUE(has(m.text, "    pcall(fs.chmod, one, \"644\")\n    pcall(fs.chmod, two, \"644\")\n")) << m.text;
+}
+
+// What a shell would do more with than part it into words, another option, a member named, an answer read: a person's.
+TEST(MigrateTest, ACommandThatSaysMoreIsForAPerson) {
+    for (const std::string_view line : {
+             R"(system.exec(string.format('tar -xzf "%s" -C "%s" asdf', archive, dir)))",
+             R"(system.exec(string.format('tar -xzf "%s"', archive)))",
+             R"(system.exec(string.format('tar -C "%s" -xzf "%s"', dir, archive)))",
+             R"(system.exec(string.format('tar -czf "%s" -C "%s"', archive, dir)))",
+             R"(system.exec(string.format('chmod -R u+w "%s"', dir)))",
+             R"(system.exec(string.format('chmod +x "%s"/*', dir)))",
+             R"(system.exec(string.format('chmod +x "%s/a"', a or b)))",
+             R"(system.exec(string.format('chmod +x "bin/%s"', name)))",
+             R"(system.exec(string.format('chmod +x "%s"', dst:gsub("'", "'\\''"))))",
+             R"(system.exec("chmod +x " .. "/opt/" .. shell_quote(name)))",
+             R"(system.exec(string.format('chmod +x "%s" 2>/dev/null', dir)))",
+             R"(system.exec(string.format('chmod +x "%s"', dir), { cwd = dir }))",
+             R"(system.exec(string.format('chmod %s "%s"', mode, dir)))",
+             R"(local out = os.iorun('chmod +x "' .. dir .. '"'))" }) {
+        const auto source = recipe(std::format("\nfunction install()\n    {}\nend\n", line));
+        const auto m = migrate_recipe(source, { .programs = true });
+        EXPECT_EQ(m.text, source) << line;
+        EXPECT_EQ(m.left.size(), 1u) << line;
+    }
+}
+
+// The rest of a migration goes on beside it: a name in an argument is rewritten too.
+TEST(MigrateTest, AWholeMigrationRewritesTheProgramsToo) {
+    const auto m = migrate_recipe(recipe(R"LUA(
+function config()
+    os.exec(format('chmod +x "%s"', fs.dirname(tool)))
+    xvm.add("probe")
+end
+)LUA"));
+    EXPECT_TRUE(has(m.text, "    fs.chmod(path.directory(tool), \"+x\")\n")) << m.text;
+    EXPECT_TRUE(m.spec3) << (m.left.empty() ? "" : m.left.front().name);
+}

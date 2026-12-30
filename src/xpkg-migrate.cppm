@@ -40,6 +40,10 @@ struct MigrateOptions {
     // a recipe calls them (`sysroot.adopt_payload`): a call of one as a
     // statement of install() is that recipe's landing, replaced by `strip`.
     std::vector<std::string> landing_calls;
+    // Only the programs a hook starts for what the host does itself (chmod, tar,
+    // unzip) become the call that does it; every other name, the landing and the
+    // spec stay. What is left for a person is a start this does not rewrite.
+    bool programs = false;
 };
 
 Migration migrate_recipe(std::string_view text, MigrateOptions options = {});
@@ -208,6 +212,266 @@ constexpr Manual kManual[] = {
     {"os.rename", "fs.move(src, final_path [, { replace = true }])"},
     {"is_host", "pkginfo.platform() == \"<platform>\""},
 };
+
+// Where something stands in the recipe's text: [first, second).
+using Span = std::pair<std::size_t, std::size_t>;
+
+// A command line of a recipe as the words a shell gives the program: text, or an
+// argument of the call as it stands in the recipe, with the text after it.
+struct Word {
+    std::string text;
+    std::optional<Span> argument;   // of the recipe's text
+};
+
+// A Lua string at `at` (after blanks): its value and where it ends; nothing for a
+// value that is no string, or one with an escape other than of a quote or `\\`.
+struct Literal { std::string value; std::size_t end; };
+std::optional<Literal> literal_at(std::string_view text, std::size_t at) {
+    at = text.find_first_not_of(" \t\r\n", at);
+    if (at == std::string_view::npos) return std::nullopt;
+    if (text.substr(at).starts_with("[[")) {
+        const auto end = text.find("]]", at + 2);
+        if (end == std::string_view::npos) return std::nullopt;
+        return Literal{ std::string(text.substr(at + 2, end - at - 2)), end + 2 };
+    }
+    const char quote = text[at];
+    if (quote != '"' && quote != '\'') return std::nullopt;
+    Literal out;
+    for (auto i = at + 1; i < text.size() && text[i] != '\n'; ++i) {
+        if (text[i] == quote) { out.end = i + 1; return out; }
+        if (text[i] == '\\') {
+            if (++i >= text.size() || (text[i] != '"' && text[i] != '\'' && text[i] != '\\')) return std::nullopt;
+        }
+        out.value += text[i];
+    }
+    return std::nullopt;
+}
+
+// A piece of a command: a string of the recipe, or an argument.
+using Piece = std::variant<std::string, Span>;
+
+Span trimmed(std::string_view text, std::size_t from, std::size_t to) {
+    while (from < to && std::isspace(static_cast<unsigned char>(text[from]))) ++from;
+    while (to > from && std::isspace(static_cast<unsigned char>(text[to - 1]))) --to;
+    return { from, to };
+}
+
+// `string.format("...", a, b)` between its parentheses, as pieces; only `%s` stands for one.
+std::optional<std::vector<Piece>> formatted(std::string_view text, std::string_view code, std::size_t open, std::size_t close) {
+    const auto commas = top_commas(code, open, close);
+    const auto first = literal_at(text, open + 1);
+    if (!first || text.find_first_not_of(" \t\r\n", first->end) != (commas.empty() ? close : commas.front())) return std::nullopt;
+    std::vector<Piece> out;
+    std::size_t used = 0, from = 0;
+    for (auto at = first->value.find('%'); at != std::string::npos; at = first->value.find('%', from)) {
+        if (!first->value.substr(at).starts_with("%s") || used >= commas.size()) return std::nullopt;
+        out.emplace_back(first->value.substr(from, at - from));
+        const auto end = used + 1 < commas.size() ? commas[used + 1] : close;
+        out.emplace_back(trimmed(text, commas[used] + 1, end));
+        ++used;
+        from = at + 2;
+    }
+    out.emplace_back(first->value.substr(from));
+    if (used != commas.size()) return std::nullopt;
+    return out;
+}
+
+// `"chmod +x " .. file .. "..."` in [from, to), as pieces.
+std::optional<std::vector<Piece>> joined(std::string_view text, std::string_view code, std::size_t from, std::size_t to) {
+    std::vector<Piece> out;
+    int depth = 0;
+    const auto add = [&](std::size_t end) {
+        const auto [a, b] = trimmed(text, from, end);
+        if (a == b) return false;
+        const auto one = literal_at(text, a);
+        if (one && one->end == b) {
+            out.emplace_back(one->value);
+            return true;
+        }
+        // `dir .. "/" .. name` is one value: an argument, text that is no more than a part of a word, an argument.
+        const auto* text_before = out.size() < 2 ? nullptr : std::get_if<std::string>(&out.back());
+        const auto* first = text_before ? std::get_if<Span>(&out[out.size() - 2]) : nullptr;
+        if (first && !text_before->empty() && text_before->find_first_of(" \t\"'$`|&;<>()*?[]{}~#!\\\n") == std::string::npos) {
+            const Span whole{ first->first, b };
+            out.resize(out.size() - 2);
+            out.emplace_back(whole);
+        } else {
+            out.emplace_back(Span{ a, b });
+        }
+        return true;
+    };
+    for (std::size_t i = from; i < to; ++i) {
+        const char c = code[i];
+        if (c == '(' || c == '{' || c == '[') ++depth;
+        else if (c == ')' || c == '}' || c == ']') --depth;
+        else if (depth == 0 && c == '.' && i + 1 < to && code[i + 1] == '.') {
+            if (!add(i)) return std::nullopt;
+            from = i + 2;
+            ++i;
+        }
+    }
+    return add(to) ? std::optional(std::move(out)) : std::nullopt;
+}
+
+// The words of the pieces. Nothing where a shell would do more than part them (a
+// variable, a redirection, a second command, a pattern), or where text stands
+// before an argument in one word.
+std::optional<std::vector<Word>> words_of(const std::vector<Piece>& pieces) {
+    std::vector<Word> out;
+    Word word;
+    bool open = false;      // a word has begun
+    char quote = 0;
+    const auto end = [&] {
+        if (open) out.push_back(std::exchange(word, {}));
+        open = false;
+    };
+    for (const auto& piece : pieces) {
+        if (const auto* argument = std::get_if<Span>(&piece)) {
+            if (word.argument || !word.text.empty()) return std::nullopt;
+            word.argument = *argument;
+            open = true;
+            continue;
+        }
+        for (const char c : std::get<std::string>(piece)) {
+            if (quote != 0 && c == quote) { quote = 0; continue; }
+            if (quote == 0 && (c == ' ' || c == '\t')) { end(); continue; }
+            if (std::string_view("$`").contains(c) && quote != '\'') return std::nullopt;
+            if (quote == 0 && std::string_view("|&;<>()*?[]{}~#!\\\n").contains(c)) return std::nullopt;
+            open = true;
+            if (quote == 0 && (c == '"' || c == '\'')) quote = c;
+            else word.text += c;
+        }
+    }
+    if (quote != 0) return std::nullopt;
+    end();
+    return out;
+}
+
+// What a call of the host does for a command: the function of `fs`, and for each of its
+// calls the arguments that stand in the recipe, in order, with the text after the last.
+struct HostCall {
+    std::string_view function;
+    std::vector<std::vector<Word>> arguments;
+    std::string tail;
+};
+
+std::optional<HostCall> chmod_call(std::span<const Word> words) {
+    if (words.size() < 3 || words[1].argument) return std::nullopt;
+    const auto& mode = words[1].text;
+    const bool octal = (mode.size() == 3 || mode.size() == 4) && std::ranges::all_of(mode, [](char c) { return c >= '0' && c <= '7'; });
+    if (!octal && mode != "+x" && mode != "a+x") return std::nullopt;
+    HostCall out{ .function = "chmod", .tail = ", \"" + (octal ? mode : std::string("+x")) + "\"" };
+    for (const auto& word : words.subspan(2)) {
+        if (!word.argument) return std::nullopt;
+        out.arguments.push_back({ word });
+    }
+    return out;
+}
+
+// `tar -xzf <archive> [--strip-components=<n>] -C <dir>`, in any order; a member named, or
+// another option, is for a person.
+std::optional<HostCall> tar_call(std::span<const Word> words) {
+    std::optional<Word> archive, directory;
+    std::string strip;
+    bool extracts = false;
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        const auto& word = words[i];
+        if (word.argument) return std::nullopt;
+        constexpr std::string_view kStrip = "--strip-components=";
+        const auto next = [&]() -> std::optional<Word> {
+            return i + 1 < words.size() && words[i + 1].argument ? std::optional(words[++i]) : std::nullopt;
+        };
+        if (word.text == "-C") {
+            if (!(directory = next())) return std::nullopt;
+        } else if (word.text.starts_with(kStrip)) {
+            strip = word.text.substr(kStrip.size());
+            if (strip.empty() || !std::ranges::all_of(strip, [](char c) { return c >= '0' && c <= '9'; })) return std::nullopt;
+        } else if (!extracts && word.text.ends_with('f') && word.text.contains('x')
+                   && std::ranges::all_of(word.text, [](char c) { return std::string_view("-xzjJvpof").contains(c); })) {
+            extracts = true;
+            if (!(archive = next())) return std::nullopt;
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (!archive || !directory) return std::nullopt;
+    return HostCall{ .function = "extract", .arguments = {{ *archive, *directory }},
+                     .tail = strip.empty() || strip == "0" ? std::string{} : ", { strip = " + strip + " }" };
+}
+
+// `unzip -q -o <archive> -d <dir>`.
+std::optional<HostCall> unzip_call(std::span<const Word> words) {
+    std::optional<Word> archive, directory;
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        const auto& word = words[i];
+        if (word.argument) {
+            if (archive) return std::nullopt;
+            archive = word;
+        } else if (word.text == "-d") {
+            if (++i >= words.size() || !words[i].argument) return std::nullopt;
+            directory = words[i];
+        } else if (word.text != "-q" && word.text != "-o" && word.text != "-qo" && word.text != "-oq") {
+            return std::nullopt;
+        }
+    }
+    if (!archive || !directory) return std::nullopt;
+    return HostCall{ .function = "extract", .arguments = {{ *archive, *directory }}, .tail = {} };
+}
+
+std::optional<HostCall> host_call(const std::vector<Word>& words) {
+    if (words.empty() || words.front().argument) return std::nullopt;
+    const auto& program = words.front().text;
+    if (program == "chmod") return chmod_call(words);
+    if (program == "tar") return tar_call(words);
+    if (program == "unzip") return unzip_call(words);
+    return std::nullopt;
+}
+
+// The end of a name that is called and nothing more, `path.join(` of `path.join(a, b)`: its parenthesis.
+std::optional<std::size_t> called(std::string_view code, Span at) {
+    auto open = at.first;
+    while (open < at.second && (name_char(code[open]) || code[open] == '.' || code[open] == ':')) ++open;
+    if (open == at.first || open >= at.second || code[open] != '(' || closing(code, open) != at.second - 1) return std::nullopt;
+    return open;
+}
+
+// Whether `..` after it takes the whole of it: a name, or the call of one.
+bool is_simple(std::string_view code, Span at) {
+    return called(code, at) || std::ranges::all_of(code.substr(at.first, at.second - at.first), [](char c) { return name_char(c) || c == '.'; });
+}
+
+// A value a recipe quotes for the shell, `quote(file)`, is the value within; one it prepares for a shell another way
+// is for a person.
+std::optional<Span> unquoted(std::string_view text, std::string_view code, Span at) {
+    const auto quotes = [](std::string_view of) {
+        return std::ranges::any_of(std::array<std::string_view, 4>{ "quot", "shq", "escape", "\"'\"" },
+                                   [&](std::string_view part) { return of.contains(part); });
+    };
+    const auto whole = text.substr(at.first, at.second - at.first);
+    if (!quotes(whole)) return at;
+    const auto open = called(code, at);
+    if (!open || !quotes(text.substr(at.first, *open - at.first)) || !top_commas(code, *open, at.second - 1).empty()) return std::nullopt;
+    const auto inner = trimmed(text, *open + 1, at.second - 1);
+    return quotes(text.substr(inner.first, inner.second - inner.first)) ? std::nullopt : std::optional(inner);
+}
+
+// The command a call starts, from what stands between `from` and `to`: a formatted string, or a joined one.
+std::optional<HostCall> host_call_in(std::string_view text, std::string_view code, std::size_t from, std::size_t to) {
+    std::tie(from, to) = trimmed(text, from, to);
+    std::optional<std::vector<Piece>> pieces;
+    for (const std::string_view format : {"string.format(", "format("})
+        if (!pieces && code.substr(from).starts_with(format) && closing(code, from + format.size() - 1) == to - 1)
+            pieces = formatted(text, code, from + format.size() - 1, to - 1);
+    if (!pieces) pieces = joined(text, code, from, to);
+    auto words = pieces ? words_of(*pieces) : std::nullopt;
+    if (!words) return std::nullopt;
+    for (auto& word : *words) {
+        if (!word.argument) continue;
+        if (!(word.argument = unquoted(text, code, *word.argument))) return std::nullopt;
+        if (!word.text.empty() && !is_simple(code, *word.argument)) return std::nullopt;
+    }
+    return host_call(*words);
+}
 
 // The function `function <name>()` at the top level: [start of its line, end of its `end`).
 std::optional<std::pair<std::size_t, std::size_t>> function_span(std::string_view code, std::string_view name) {
@@ -510,6 +774,117 @@ std::set<std::string> imported(std::string_view text) {
     return out;
 }
 
+// The blanks a line begins with, of the line `at` is in.
+std::string indent_of(std::string_view text, std::size_t at) {
+    const auto nl = at == 0 ? std::string_view::npos : text.rfind('\n', at - 1);
+    const auto bol = nl == std::string_view::npos ? 0 : nl + 1;
+    return std::string(text.substr(bol, std::min(text.find_first_not_of(" \t", bol), text.size()) - bol));
+}
+
+// The programs a hook starts for what the host does itself, each as the edits that make it the host's call. The
+// arguments stay where they stand, so that a name in one of them is rewritten as anywhere else. A start that never
+// fails its hook becomes a call that does not either.
+std::vector<std::vector<Edit>> program_edits(std::string_view text, std::string_view code) {
+    struct Starter { std::string_view name; bool fails; };
+    constexpr Starter kStarters[] = {{"system.exec", true}, {"os.exec", true}, {"system.run", false},
+                                     {"os.iorun", false},   {"os.execute", false}};
+    std::vector<std::vector<Edit>> out;
+    const auto start = [&](const Starter& starter, std::size_t at) {
+        const auto after = code.find_first_not_of(" \t", at + starter.name.size());
+        if (after == std::string_view::npos || (code[after] != '(' && code[after] != ',')) return;
+        // `pcall(system.exec, command)`: the failure is a value.
+        const bool guarded = code[after] == ',';
+        auto begin = at, open = after;
+        if (guarded) {
+            constexpr std::string_view kGuard = "pcall(";
+            const auto to = at == 0 ? std::string_view::npos : code.find_last_not_of(" \t\n", at - 1);
+            if (to == std::string_view::npos || !code.substr(0, to + 1).ends_with(kGuard)) return;
+            begin = to + 1 - kGuard.size();
+            open = to;
+        }
+        const auto close = closing(code, open);
+        if (close == std::string_view::npos || top_commas(code, open, close).size() != (guarded ? 1u : 0u)) return;
+        const auto call = host_call_in(text, code, after + 1, close);
+        if (!call) return;
+        const bool several = call->arguments.size() > 1;
+        // What the start answers is read, or one value would be several calls: for a person.
+        if ((!guarded || several) && !is_statement(text, code, begin)) return;
+        std::vector<Word> places;
+        for (const auto& arguments : call->arguments) places.append_range(arguments);
+        if (!std::ranges::is_sorted(places, {}, [](const Word& place) { return place.argument->first; })) return;
+        const auto head = starter.fails && !guarded ? std::format("fs.{}(", call->function)
+                                                    : std::format("pcall(fs.{}, ", call->function);
+        const auto between = several ? call->tail + ")\n" + indent_of(text, begin) + head : std::string(", ");
+        std::vector<Edit> edits;
+        auto from = begin;
+        std::string before = head;
+        for (const auto& [tail, place] : places) {
+            edits.push_back({ from, place->first, before });
+            from = place->second;
+            before = (tail.empty() ? std::string{} : std::format(" .. \"{}\"", tail)) + between;
+        }
+        before.resize(before.size() - between.size());
+        edits.push_back({ from, close, before + call->tail });
+        out.push_back(std::move(edits));
+    };
+    for (const auto& starter : kStarters)
+        for (const auto at : uses(code, starter.name)) start(starter, at);
+    return out;
+}
+
+// Where a string of the recipe begins a command with chmod, tar or unzip, or has sudo in it; not in a comment.
+struct ProgramStart { std::size_t at; std::string_view name, what; };
+std::vector<ProgramStart> program_starts(std::string_view text, std::string_view code) {
+    constexpr std::string_view kLands = "the host lands the download (strip); fs.extract for an archive inside it";
+    constexpr ProgramStart kPrograms[] = {{0, "chmod", "fs.chmod(path, mode)"}, {0, "tar", kLands}, {0, "unzip", kLands},
+                                          {0, "sudo", "system.admin_step(argv, why): the host asks once"}};
+    std::vector<ProgramStart> out;
+    for (const auto& [_, name, what] : kPrograms)
+        for (auto at = text.find(name); at != std::string_view::npos; at = text.find(name, at + 1)) {
+            // `code` blanks strings and comments alike; a comment has `--` before it on its line.
+            if (code[at] != ' ' || !text.substr(at + name.size()).starts_with(' ')) continue;
+            if (name != "sudo" && (at == 0 || !std::string_view("\"'[").contains(text[at - 1]))) continue;
+            const auto nl = text.rfind('\n', at);
+            const auto bol = nl == std::string_view::npos ? 0 : nl + 1;
+            if (!text.substr(bol, at - bol).contains("--")) out.push_back({ at, name, what });
+        }
+    return out;
+}
+
+// The recipe with its edits made and its new modules imported, and the notes in order.
+void apply(Migration& m, std::string text, std::vector<Edit> edits, const std::set<std::string>& need) {
+    // Last first.
+    std::ranges::sort(edits, [](const Edit& a, const Edit& b) { return a.from > b.from || (a.from == b.from && a.to > b.to); });
+    for (const auto& e : edits) text.replace(e.from, e.to - e.from, e.with);
+
+    const auto has = imported(text);
+    for (const auto& mod : need)
+        if (!has.contains(mod)) m.imports_added.push_back(mod);
+    if (!m.imports_added.empty()) {
+        std::string lines;
+        for (const auto& mod : m.imports_added) lines += "import(\"xim.libxpkg." + mod + "\")\n";
+        const auto last = text.rfind("\nimport(\"xim.libxpkg.");
+        std::size_t at;
+        if (last != std::string::npos) {
+            at = text.find('\n', last + 1);
+            at = at == std::string::npos ? text.size() : at + 1;
+        } else {
+            const auto fn = text.find("\nfunction ");
+            at = fn == std::string::npos ? text.size() : fn + 1;
+            lines += "\n";
+        }
+        text.insert(at, lines);
+    }
+    m.text = std::move(text);
+    std::ranges::sort(m.left, [](const MigrationNote& a, const MigrationNote& b) {
+        return std::tie(a.line, a.name) < std::tie(b.line, b.name);
+    });
+    const auto dup = std::ranges::unique(m.left, [](const MigrationNote& a, const MigrationNote& b) {
+        return a.line == b.line && a.name == b.name;
+    });
+    m.left.erase(dup.begin(), dup.end());
+}
+
 } // namespace mcpplibs::xpkg::migrate_detail
 
 namespace mcpplibs::xpkg {
@@ -529,7 +904,7 @@ Migration migrate_recipe(std::string_view source, MigrateOptions options) {
     };
 
     // 1. The landing install().
-    std::optional<Landing> landing = options.lib ? std::nullopt : landing_install(code, options.landing_calls);
+    std::optional<Landing> landing = options.lib || options.programs ? std::nullopt : landing_install(code, options.landing_calls);
     std::vector<std::pair<std::size_t, std::size_t>> gone;   // removed spans
     if (landing) {
         const auto tables = platform_tables(code);
@@ -550,11 +925,25 @@ Migration migrate_recipe(std::string_view source, MigrateOptions options) {
     const auto in_landing = [&](std::size_t at) {
         return std::ranges::any_of(gone, [&](const auto& g) { return at >= g.first && at < g.second; });
     };
+    if (!defines(code, "fs")) {
+        for (auto& start : program_edits(text, code)) {
+            if (in_landing(start.front().from)) continue;
+            edits.append_range(std::move(start));
+            need.insert("fs");
+            ++m.rewritten;
+        }
+    }
+    if (options.programs) {
+        for (const auto& [at, name, what] : program_starts(text, code))
+            if (!taken(at, at + 1)) note(at, name, what);
+        apply(m, std::move(text), std::move(edits), need);
+        return m;
+    }
     for (const auto& r : kRenames) {
         if (r.old_name.find('.') == std::string_view::npos && defines(code, r.old_name)) continue;
         for (const auto at : uses(code, r.old_name)) {
-            if (in_landing(at)) continue;
             const auto after = at + r.old_name.size();
+            if (in_landing(at) || taken(at, after)) continue;
             const auto paren = code.find_first_not_of(" ", after);
             // A bare global (format, raise, cprint) is the layer's only where it is called.
             if (r.old_name.find('.') == std::string_view::npos && (paren == std::string::npos || code[paren] != '(')) continue;
@@ -582,7 +971,7 @@ Migration migrate_recipe(std::string_view source, MigrateOptions options) {
         ++m.rewritten;
     }
     for (const auto at : uses(code, "os.iorun")) {
-        if (in_landing(at)) continue;
+        if (in_landing(at) || taken(at, at + 1)) continue;
         const auto open = call_paren(at, "os.iorun");
         const auto close = open == std::string::npos ? open : closing(code, open);
         if (close == std::string::npos || !top_commas(code, open, close).empty()) { note(at, "os.iorun", "system.run(cmd).out"); continue; }
@@ -594,7 +983,7 @@ Migration migrate_recipe(std::string_view source, MigrateOptions options) {
         ++m.rewritten;
     }
     for (const auto at : uses(code, "os.execute")) {
-        if (in_landing(at)) continue;
+        if (in_landing(at) || taken(at, at + 1)) continue;
         if (!is_statement(text, code, at) || call_paren(at, "os.execute") == std::string::npos) {
             note(at, "os.execute", "system.run(cmd) where its result is used");
             continue;
@@ -618,24 +1007,9 @@ Migration migrate_recipe(std::string_view source, MigrateOptions options) {
             ++m.rewritten;
         }
     }
-    // Commands that run chmod, tar, unzip or sudo.
-    {
-        const std::array<std::pair<std::string_view, std::string_view>, 4> commands{{
-            {"\"chmod ", "fs.chmod(path, mode)"},
-            {"\"tar ", "the host lands the download (strip); fs.extract for an archive inside it"},
-            {"\"unzip ", "the host lands the download (strip); fs.extract for an archive inside it"},
-            {"sudo ", "system.admin_step(argv, why): the host asks once"},
-        }};
-        for (const auto& [needle, what] : commands)
-            for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
-                if (code[at] != ' ' || in_landing(at)) continue;   // in a string or a comment? only strings matter
-                // `code` blanks strings and comments alike; a comment has `--` before it on its line.
-                const auto bol = text.rfind('\n', at);
-                const auto line_text = std::string_view(text).substr(bol == std::string::npos ? 0 : bol + 1, at - (bol == std::string::npos ? 0 : bol + 1));
-                if (line_text.find("--") != std::string_view::npos) continue;
-                note(at, trim(needle).substr(trim(needle).starts_with("\"") ? 1 : 0), what);
-            }
-    }
+    // Commands that run chmod, tar, unzip or sudo, where they are left.
+    for (const auto& [at, name, what] : program_starts(text, code))
+        if (!in_landing(at) && !taken(at, at + 1)) note(at, name, what);
     // The names no rewrite keeps the meaning of, where they are left.
     for (const auto& [name, what] : kManual) {
         if (name == "os.iorun" || name == "os.execute" || name == "os.trymv" || name == "is_host") continue;
@@ -691,37 +1065,11 @@ Migration migrate_recipe(std::string_view source, MigrateOptions options) {
         for (const auto at : uses(code, "path"))
             if (at + 4 < code.size() && code[at + 4] == '.' && !defines(code, "path")) { need.insert("path"); break; }
 
-    // 3. Apply the edits, last first.
-    std::ranges::sort(edits, [](const Edit& a, const Edit& b) { return a.from > b.from || (a.from == b.from && a.to > b.to); });
-    for (const auto& e : edits) text.replace(e.from, e.to - e.from, e.with);
+    // 3. The edits and the imports.
+    apply(m, std::move(text), std::move(edits), need);
+    text = m.text;
 
-    // 4. Imports.
-    for (const auto& mod : need)
-        if (!has.contains(mod)) m.imports_added.push_back(mod);
-    if (!m.imports_added.empty()) {
-        std::string lines;
-        for (const auto& mod : m.imports_added) lines += "import(\"xim.libxpkg." + mod + "\")\n";
-        const auto last = text.rfind("\nimport(\"xim.libxpkg.");
-        std::size_t at;
-        if (last != std::string::npos) {
-            at = text.find('\n', last + 1);
-            at = at == std::string::npos ? text.size() : at + 1;
-        } else {
-            const auto fn = text.find("\nfunction ");
-            at = fn == std::string::npos ? text.size() : fn + 1;
-            lines += "\n";
-        }
-        text.insert(at, lines);
-    }
-
-    // 5. spec "3" when nothing is left.
-    std::ranges::sort(m.left, [](const MigrationNote& a, const MigrationNote& b) {
-        return std::tie(a.line, a.name) < std::tie(b.line, b.name);
-    });
-    const auto dup = std::ranges::unique(m.left, [](const MigrationNote& a, const MigrationNote& b) {
-        return a.line == b.line && a.name == b.name;
-    });
-    m.left.erase(dup.begin(), dup.end());
+    // 4. spec "3" when nothing is left.
     if (m.left.empty() && !options.lib) {
         const auto rcode = recipe_code(text);
         const auto declared = declared_spec(text);

@@ -141,6 +141,20 @@ TEST(CompatFrozenTest, OsCpAndOsMkdirReturnFalseAndAreRecorded) {
     EXPECT_EQ(result.call_failures[1].call, "os.mkdir");
 }
 
+TEST(CompatFrozenTest, AFileThatCannotBeWrittenIsRecorded) {
+    Recipe r(R"LUA(
+    assert(io.writefile(D .. "/nowhere/file", "x") == false)
+    assert(io.open(D .. "/nowhere/file", "a") == nil)
+    assert(io.open(D .. "/nowhere/file") == nil and io.readfile(D .. "/nowhere/file") == nil)
+    assert(io.writefile(D .. "/a-file", "x") == true)
+    )LUA");
+    auto result = r.install();
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(result.call_failures.size(), 2u) << "reading what is not there is an answer";
+    EXPECT_EQ(result.call_failures[0].call, "io.open");
+    EXPECT_NE(result.call_failures[0].what.find("nowhere"), std::string::npos) << result.call_failures[0].what;
+}
+
 TEST(CompatFrozenTest, OsCpKeepsTheExecutableProperty) {
     if constexpr (kWindows) GTEST_SKIP() << "Windows starts a program by its extension";
     Recipe r(R"LUA(

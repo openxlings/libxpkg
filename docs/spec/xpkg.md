@@ -620,7 +620,8 @@ a recipe written against it keeps working. Two things differ since libxpkg
    environments: they raise when not done, and `fs.remove` removes a whole
    tree.
 2. A compatibility action that fails (`os.mv`, `os.cp`, `os.mkdir`,
-   `os.exec`) still returns as before, and is reported with the hook's result
+   `os.exec`; since libxpkg 0.0.80 also a file that `io.open` or `io.writefile`
+   cannot open to write) still returns as before, and is reported with the hook's result
    (the call, its arguments, why). A host shows it as a finding, and §5.2's
    rule for an empty payload uses it.
 3. `import("xim.pkgindex.<lib>")` of a lib the index does not have, or one

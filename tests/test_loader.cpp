@@ -982,6 +982,32 @@ TEST(LoaderTest, HostFacts_DropsWhatIsNotAnAbsolutePath) {
     EXPECT_NE(list->warnings[0].find("not a table of platforms"), std::string::npos);
 }
 
+// ---- hook_access (xpkg V2 3.8, libxpkg 0.0.80) ----
+
+TEST(LoaderTest, HookAccess_IsTheTwoWordsEachOnce) {
+    auto p = load_package(write_recipe("hook-access", "  hook_access = { \"user\", \"system\", \"user\" },"));
+    ASSERT_TRUE(p.has_value()) << p.error();
+    EXPECT_EQ(p->hook_access, (std::vector<std::string>{ "user", "system" }));
+    EXPECT_TRUE(p->warnings.empty());
+
+    auto none = load_package(write_recipe("hook-access-absent", ""));
+    ASSERT_TRUE(none.has_value()) << none.error();
+    EXPECT_TRUE(none->hook_access.empty());
+    EXPECT_TRUE(none->warnings.empty());
+}
+
+TEST(LoaderTest, HookAccess_DropsAnotherWord) {
+    auto p = load_package(write_recipe("hook-access-bad", "  hook_access = { \"root\", 7, \"user\" },"));
+    ASSERT_TRUE(p.has_value()) << p.error();
+    EXPECT_EQ(p->hook_access, (std::vector<std::string>{ "user" }));
+    EXPECT_EQ(p->warnings.size(), 2u);
+
+    auto text = load_package(write_recipe("hook-access-text", "  hook_access = \"user\","));
+    ASSERT_TRUE(text.has_value()) << text.error();
+    EXPECT_TRUE(text->hook_access.empty());
+    EXPECT_EQ(text->warnings.size(), 1u);
+}
+
 // A loader that predates `host_facts` reads known fields by name: a recipe
 // stating it loads, every other field unchanged.
 TEST(LoaderTest, HostFacts_DoNotChangeTheOtherFields) {

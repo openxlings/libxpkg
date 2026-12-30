@@ -260,6 +260,11 @@ struct Package {
     // again (xpkg V2 spec, "host_facts"). Data, never a hook: checking it runs
     // none of the recipe's code. Empty when the recipe states none.
     std::unordered_map<std::string, std::vector<std::string>> host_facts;
+    // What the package's hooks need beyond the places every hook writes
+    // (`hook_access = { "user" }`, xpkg V2 spec 3.8): `user`, the person's own
+    // files; `system`, the machine's, as its administrator. In the order
+    // written, each once; empty when the recipe states none.
+    std::vector<std::string> hook_access;
     // The formats the package's programs start (`runs = { ok = { program =
     // "okrun", command = { "${program}", "--argv0=${argv0}", "--", "${file}" } } }`),
     // keyed by format name: `ok`, `jar`, a platform's full name such as

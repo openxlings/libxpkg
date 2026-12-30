@@ -39,7 +39,7 @@ struct Finding {
 //                           recipe of spec 1 or 2, where the host does not read it
 //   build-hook     warning  build() in a recipe of spec 3, which defines installed,
 //                           install, config and uninstall
-//   dropped        warning  a field the loader dropped (extensions, host_facts, runs, presents)
+//   dropped        warning  a field the loader dropped (extensions, host_facts, hook_access, runs, presents)
 //   runner-dep     error    a program's `runner` names a package the platform's deps do not
 //                           (libxpkg 0.0.70): the install plan learns of it before config() runs
 //   deps-min-client error   an entry with `deps` of its own, or one whose deps (its platform's or

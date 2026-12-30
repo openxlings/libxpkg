@@ -487,6 +487,32 @@ get_host_facts(lua_State* L, int idx, std::vector<std::string>& warnings) {
     return facts;
 }
 
+// ---- hook_access: what a package's hooks need beyond their own places (libxpkg 0.0.80) ----
+//
+// `hook_access = { "user" }`. Of two words; another one is dropped with a
+// warning, and the hooks are then held as if it were not there.
+std::vector<std::string> get_hook_access(lua_State* L, int idx, std::vector<std::string>& warnings) {
+    std::vector<std::string> access;
+    lua_getfield(L, idx, "hook_access");
+    if (const int type = lua_type(L, -1); type != LUA_TTABLE) {
+        if (type != LUA_TNIL) warnings.push_back("hook_access: not a list, dropped");
+        lua_pop(L, 1);
+        return access;
+    }
+    const auto count = static_cast<lua_Integer>(lua_rawlen(L, -1));
+    for (lua_Integer i = 1; i <= count; ++i) {
+        lua_rawgeti(L, -1, i);
+        const std::string word = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+        if (word != "user" && word != "system")
+            warnings.push_back("hook_access[" + std::to_string(i) + "]: neither \"user\" nor \"system\", dropped");
+        else if (std::ranges::find(access, word) == access.end())
+            access.push_back(word);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    return access;
+}
+
 // ---- runs, presents: commands a package declares (libxpkg 0.0.70) ----
 //
 // `runs = { <format> = { program = "<a program of the package>", command = { ... } } }`
@@ -1471,6 +1497,7 @@ load_package(const fs::path& pkg_path, const LoaderContext& context) {
     p.xpm         = loader_detail::parse_xpm(L, pkg_idx, p.warnings);
     p.extensions  = loader_detail::get_extensions(L, pkg_idx, p.warnings);
     p.host_facts  = loader_detail::get_host_facts(L, pkg_idx, p.warnings);
+    p.hook_access = loader_detail::get_hook_access(L, pkg_idx, p.warnings);
     {
         static constexpr std::string_view kRuns[] = { "${program}", "${file}", "${argv0}" };
         static constexpr std::string_view kPresents[] = { "${program}", "${scope}" };

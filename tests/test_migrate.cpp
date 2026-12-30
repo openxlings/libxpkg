@@ -357,6 +357,17 @@ end
     EXPECT_FALSE(has(m.text, "system.exec"));
 }
 
+// The module whose last call went is not imported any more; one with a call left is.
+TEST(MigrateTest, AModuleNothingCallsAnyMoreIsNotImported) {
+    const auto imports = std::string("import(\"xim.libxpkg.system\")\n");
+    const auto alone = recipe(imports + "function install()\n    system.exec(\"chmod +x \" .. file)\nend\n");
+    const auto m = migrate_recipe(alone, { .programs = true });
+    EXPECT_FALSE(has(m.text, imports)) << m.text;
+    EXPECT_TRUE(has(m.text, "    fs.chmod(file, \"+x\")\n"));
+    const auto beside = recipe(imports + "function install()\n    system.exec(\"chmod +x \" .. file)\n    system.exec(\"ldd \" .. file)\nend\n");
+    EXPECT_TRUE(has(migrate_recipe(beside, { .programs = true }).text, imports));
+}
+
 // What stands beside it keeps its name and its spec.
 TEST(MigrateTest, TheProgramsAloneAreRewrittenWhereThatIsAsked) {
     const auto m = migrate_recipe(recipe(R"LUA(

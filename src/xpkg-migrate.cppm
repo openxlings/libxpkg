@@ -855,7 +855,13 @@ std::vector<ProgramStart> program_starts(std::string_view text, std::string_view
 void apply(Migration& m, std::string text, std::vector<Edit> edits, const std::set<std::string>& need) {
     // Last first.
     std::ranges::sort(edits, [](const Edit& a, const Edit& b) { return a.from > b.from || (a.from == b.from && a.to > b.to); });
+    const auto uses_system = [](std::string_view of) { return !uses(recipe_code(of), "system").empty(); };
+    const bool did = uses_system(text);
     for (const auto& e : edits) text.replace(e.from, e.to - e.from, e.with);
+    // The module whose last call an edit took is not imported any more.
+    constexpr std::string_view kSystem = "import(\"xim.libxpkg.system\")\n";
+    if (const auto at = text.find(kSystem); at != std::string::npos && did && !need.contains("system") && !uses_system(text))
+        text.erase(at, kSystem.size());
 
     const auto has = imported(text);
     for (const auto& mod : need)

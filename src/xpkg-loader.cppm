@@ -211,6 +211,13 @@ std::unordered_map<std::string, std::string> get_str_map(lua_State* L, int idx, 
     return result;
 }
 
+bool is_list(lua_State* L, int idx, const char* key) {
+    lua_getfield(L, idx, key);
+    const bool list = lua_type(L, -1) == LUA_TTABLE && lua_rawlen(L, -1) > 0;
+    lua_pop(L, 1);
+    return list;
+}
+
 std::string get_str(lua_State* L, int idx, const char* key) {
     lua_getfield(L, idx, key);
     std::string r;
@@ -894,6 +901,9 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
                     if (lua_type(L, -1) == LUA_TTABLE) {
                         int res_idx = lua_gettop(L);
                         res.url    = get_str(L, res_idx, "url");
+                        if (is_list(L, res_idx, "url"))
+                            warnings.push_back("xpm." + platform + "." + version
+                                + ".url: a list, not an address or one for each region ({ GLOBAL = .., CN = .. }), dropped");
                         if (res.url.empty()) {
                             res.mirrors = get_str_map(L, res_idx, "url");
                             if (auto it = res.mirrors.find("GLOBAL"); it != res.mirrors.end())

@@ -195,7 +195,7 @@ machine's files and uses its network, and writes:
 
 - the package's own directory in the store (`pkginfo.install_dir()` and what is
   beside it of the same package);
-- in `config()` and `uninstall()`, the content of the scope they act on
+- the content of the SubOS or the project it configures
   (`system.subos_sysrootdir()`);
 - its log and a temporary directory of its own, which `/tmp` is.
 
@@ -478,6 +478,25 @@ archive to find; `pkginfo.install_file()` names the download, read only. An
 archive inside the archive (`data.tar` in a `.deb`), or one to put elsewhere,
 is `fs.extract`'s.
 
+**More files than one (libxpkg 0.0.80).** An entry has one download. A hook that
+needs others asks for them by their digest:
+
+```lua
+local headers = fs.download("https://example.org/headers.msi", { sha256 = "<h>" })
+local parts = fs.download({
+    { url = { GLOBAL = "https://…/a.vsix", CN = "https://…/a.vsix" }, sha256 = "<h>" },
+    { url = "https://…/b.vsix", sha256 = "<h>" },
+})
+```
+
+The host fetches them, several at once, from its cache where it has them, and
+from the other address where one fails; `url` is what an entry's is. The digest
+is never left out, and a file that has another one fails the call. The path
+names a file of the host's cache: a hook reads, copies or extracts it. These
+files are known when the hook runs, so an install does not count them before.
+A recipe that also serves a host without the call asks first
+(`if fs.download then`), or states `min_client` on the entry.
+
 **spec `"1"` and `"2"`.** The archive is extracted beside the download, in a
 directory of its own for this install (`install_file()` without its
 extension); `install()` moves what it needs into `install_dir()`. A package
@@ -574,6 +593,7 @@ its own:
 | `os.dirs`, `fs.files`, `fs.dirs`, `fs.entries` | `fs.list` |
 | running `chmod` | `fs.chmod` |
 | running `tar`, `unzip` | landing (§5.2), `fs.extract` |
+| running `curl`, `wget` | `fs.download` |
 | `os.exec` | `system.exec` (both fail the hook when the command fails) |
 | `os.execute` | `system.run` (neither fails on the command's status); `system.exec` when a failure should fail the hook |
 | `os.iorun`, `io.popen` | `system.run(cmd).out` (neither fails: a failed command's output is the answer); `system.exec(cmd, { capture = true })` when a failure should fail the hook |

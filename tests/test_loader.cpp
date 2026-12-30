@@ -982,6 +982,15 @@ TEST(LoaderTest, HostFacts_DropsWhatIsNotAnAbsolutePath) {
     EXPECT_NE(list->warnings[0].find("not a table of platforms"), std::string::npos);
 }
 
+TEST(LoaderTest, AUrlThatIsAListIsNamed) {
+    std::ofstream(fs::temp_directory_path() / "xpkg-url-list.lua")
+        << "package = { spec = \"3\", name = \"url-list\", xpm = { linux = { [\"1\"] = { url = { \"https://a\", \"https://b\" } } } } }\n";
+    auto p = load_package(fs::temp_directory_path() / "xpkg-url-list.lua");
+    ASSERT_TRUE(p.has_value()) << p.error();
+    ASSERT_EQ(p->warnings.size(), 1u);
+    EXPECT_NE(p->warnings[0].find("xpm.linux.1.url: a list"), std::string::npos) << p->warnings[0];
+}
+
 // ---- hook_access (xpkg V2 3.8, libxpkg 0.0.80) ----
 
 TEST(LoaderTest, HookAccess_IsTheTwoWordsEachOnce) {

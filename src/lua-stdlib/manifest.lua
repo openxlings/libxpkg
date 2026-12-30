@@ -47,6 +47,9 @@ return {
             { "extract",    "action", "fs.extract(archive, dir [, { strip = n }])",
               "dir holds the archive's members, the first n components of each path dropped; a member with fewer is an error",
               since = "0.0.68" },
+            { "download",   "action", "fs.download(url, { sha256 = h }) -> path, fs.download({ { url = u, sha256 = h }, ... }) -> { path, ... }",
+              "the file at path has the digest h, fetched by the host with its cache and its other addresses, several files at once; url is an address or { GLOBAL = u, CN = u }; path is the host's: it is read, copied or extracted, never moved",
+              since = "0.0.80" },
         } },
         { name = "elf", summary = "ELF files: the loader's fields, read and written", entries = {
             { "read", "query", "elf.read(file) -> { interpreter, soname, needed, rpath, runpath, machine, bits, ok_image }",

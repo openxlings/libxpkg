@@ -315,6 +315,14 @@ struct ElfPort {
         std::span<const std::pair<fs::path, ElfEdits>> jobs)> edit_many;
 };
 
+// One file a hook asks the host for (`fs.download`): its address, or one for each region as a version entry's
+// `url` has them, and what its bytes are.
+struct Download {
+    std::string url;                                        // the only address; empty where `mirrors` has them
+    std::unordered_map<std::string, std::string> mirrors;   // region ("GLOBAL", "CN") -> address
+    std::string sha256;                                     // lower-case hexadecimal, never empty
+};
+
 // What a host lends the hooks it runs, as functions (design 2026-11-27 §9.7).
 // libxpkg carries no implementation of them; a call to a port the host did
 // not give is an error of that call, named.
@@ -324,6 +332,9 @@ struct HostPorts {
     // with fewer components is an error, never dropped. An error message, or
     // nothing when done.
     std::function<std::optional<std::string>(const fs::path& archive, const fs::path& dir, int strip)> extract;
+    // Fetch files, each of the bytes its sha256 names (libxpkg 0.0.80): where they are, in the order asked, or why
+    // one of them is not there. They are the host's to keep: a hook reads them.
+    std::function<std::expected<std::vector<fs::path>, std::string>(const std::vector<Download>& files)> download;
     // Read and write ELF files: `elf.read`, `elf.edit`, `elf.edit_many`, and
     // what `elfpatch` writes with (libxpkg 0.0.73).
     ElfPort elf;
@@ -1201,6 +1212,75 @@ int lua_extract(lua_State* L) {
     return 1;
 }
 
+// The file at `index`, `address` where its url is and `table` where its sha256 is, or why it is none.
+std::expected<mcpplibs::xpkg::Download, std::string> read_download(lua_State* L, int address, int table) {
+    mcpplibs::xpkg::Download file;
+    if (lua_type(L, address) == LUA_TSTRING) file.url = lua_tostring(L, address);
+    if (lua_type(L, address) == LUA_TTABLE)
+        for (lua_pushnil(L); lua_next(L, address); lua_pop(L, 1))
+            if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TSTRING) file.mirrors[lua_tostring(L, -2)] = lua_tostring(L, -1);
+    if (file.url.empty() && file.mirrors.empty()) return std::unexpected("url is an address, or one for each region ({ GLOBAL = .., CN = .. })");
+    if (lua_type(L, table) == LUA_TTABLE) {
+        lua_getfield(L, table, "sha256");
+        if (lua_type(L, -1) == LUA_TSTRING) file.sha256 = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    for (auto& c : file.sha256) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const bool digest = file.sha256.size() == 64 && file.sha256.find_first_not_of("0123456789abcdef") == std::string::npos;
+    if (!digest) return std::unexpected("sha256 is what the file is known by: 64 hexadecimal digits, never left out");
+    return file;
+}
+
+// fs.download(url, { sha256 = .. }) -> path, and fs.download({ { url = .., sha256 = .. }, .. }) -> { path, .. }: the
+// host's downloads (its port). Upvalue 1 is the executor's HostPorts.
+int lua_download(lua_State* L) {
+    auto* ports = static_cast<mcpplibs::xpkg::HostPorts*>(lua_touserdata(L, lua_upvalueindex(1)));
+    bool bad = false;
+    {
+        const bool several = lua_type(L, 1) == LUA_TTABLE && lua_rawlen(L, 1) > 0;
+        const auto count = several ? static_cast<lua_Integer>(lua_rawlen(L, 1)) : 1;
+        std::vector<mcpplibs::xpkg::Download> files;
+        fsapi::Error error;
+        lua_settop(L, 2);
+        for (lua_Integer i = 1; i <= count && !error; ++i) {
+            if (several) {
+                lua_rawgeti(L, 1, i);
+                if (lua_type(L, 3) == LUA_TTABLE) lua_getfield(L, 3, "url");
+                else lua_pushnil(L);
+            }
+            auto file = several ? read_download(L, 4, 3) : read_download(L, 1, 2);
+            lua_settop(L, 2);
+            if (file) files.push_back(std::move(*file));
+            else error = fsapi::describe("download", several ? "file " + std::to_string(i) : std::string("the file"), file.error());
+        }
+        const auto first = files.empty() ? std::string{} : files.front().url.empty() ? files.front().mirrors.begin()->second : files.front().url;
+        std::vector<fs::path> paths;
+        if (!error && (!ports || !ports->download)) error = fsapi::describe("download", first, "this host gives hooks no downloads");
+        if (!error) {
+            try {
+                auto fetched = ports->download(files);
+                if (fetched && fetched->size() == files.size()) paths = std::move(*fetched);
+                else error = fsapi::describe("download", first, fetched ? "the host answered for another number of files" : fetched.error());
+            } catch (const std::exception& e) {
+                error = fsapi::describe("download", first, e.what());
+            }
+        }
+        if (error) {
+            fsapi::push_error(L, *error);
+            bad = true;
+        } else if (!several) {
+            lua_pushstring(L, paths.front().string().c_str());
+        } else {
+            lua_createtable(L, static_cast<int>(paths.size()), 0);
+            for (std::size_t i = 0; i < paths.size(); ++i) {
+                lua_pushstring(L, paths[i].string().c_str());
+                lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+            }
+        }
+    }
+    return bad ? lua_error(L) : 1;
+}
+
 // ---- The ELF port a hook reaches: elf.read, elf.edit, elf.edit_many (0.0.73) ----
 
 // The edits a table states, or why it is not one:
@@ -1618,6 +1698,9 @@ class PackageExecutor {
                 lua_pushlightuserdata(L_, ports_.get());
                 lua_pushcclosure(L_, detail::lua_extract, 1);
                 lua_setfield(L_, -2, "extract");
+                lua_pushlightuserdata(L_, ports_.get());
+                lua_pushcclosure(L_, detail::lua_download, 1);
+                lua_setfield(L_, -2, "download");
             }
             lua_pop(L_, 1);
             // The hook interface's `elf` module: its names are always there, and

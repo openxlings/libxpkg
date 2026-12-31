@@ -15,8 +15,9 @@
 -- environment without this layer. It stays because installed packages keep
 -- the recipe they were installed with, and third-party and local recipes are
 -- not migrated by anyone. What it adds over the old behaviour is a record:
--- os.mv, os.cp, os.mkdir and os.exec failing are noted for the host
--- (HookResult::call_failures); what they return is unchanged.
+-- os.mv, os.cp, os.mkdir, os.exec and a file opened to be written (io.open,
+-- io.writefile) failing are noted for the host (HookResult::call_failures);
+-- what they return is unchanged.
 --
 -- Loaded into every Lua state the executor makes, after the modules; the
 -- module implementations use some of these names themselves.
@@ -374,6 +375,15 @@ io.readfile = function(p)
     if not f then return nil end
     local content = f:read("*a"); f:close()
     return content
+end
+-- A file that cannot be opened to be written is noted, as the actions above are: what it was to say is nowhere.
+local _io_open = io.open
+io.open = function(p, mode)
+    local f, why, code = _io_open(p, mode)
+    if not f and type(mode) == "string" and mode:find("[wa+]") then
+        _LIBXPKG_CALL_FAILED("io.open", tostring(p), tostring(why))
+    end
+    return f, why, code
 end
 io.writefile = function(p, content)
     local f = io.open(p, "w")

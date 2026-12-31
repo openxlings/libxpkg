@@ -326,6 +326,44 @@ TEST(ApiExtractTest, ThePortIsCalledWithStripAndItsErrorIsRaised) {
     EXPECT_EQ(calls[1], "bad.tar.gz -> out strip 0");
 }
 
+// ---- fs.download: the host's port (0.0.80) ----
+
+TEST(ApiDownloadTest, OneFileOrSeveralAreAskedByTheirDigest) {
+    Recipe r(hook(R"LUA(
+        local h = string.rep("aB", 32)
+        assert(fs.download("https://a/one.msi", { sha256 = h }) == "/cache/0")
+        assert(fs.download({ GLOBAL = "https://g/one", CN = "https://c/one" }, { sha256 = h }) == "/cache/0")
+        local paths = fs.download({ { url = "https://a/one", sha256 = h }, { url = { CN = "https://c/two" }, sha256 = h } })
+        assert(#paths == 2 and paths[2] == "/cache/1")
+        local ok, err = pcall(fs.download, "https://a/one")
+        assert(not ok and err:find("sha256 is what the file is known by", 1, true), err)
+        ok, err = pcall(fs.download, { { url = "https://a/one", sha256 = h }, { sha256 = h } })
+        assert(not ok and err:find("file 2", 1, true) and err:find("url is an address", 1, true), err)
+        ok, err = pcall(fs.download, "https://a/gone", { sha256 = h })
+        assert(not ok and err:find("fs.download https://a/gone", 1, true) and err:find("404", 1, true), err)
+    )LUA"));
+    std::vector<std::string> asked;
+    HostPorts ports;
+    ports.download = [&](const std::vector<Download>& files) -> std::expected<std::vector<fs::path>, std::string> {
+        std::vector<fs::path> paths;
+        for (const auto& file : files) {
+            if (file.url.ends_with("gone")) return std::unexpected("404");
+            EXPECT_EQ(file.sha256.substr(0, 4), "abab");
+            asked.push_back(file.url.empty() ? file.mirrors.at("CN") : file.url);
+            paths.push_back("/cache/" + std::to_string(paths.size()));
+        }
+        return paths;
+    };
+    auto result = r.install(ports);
+    EXPECT_TRUE(result.success) << result.error;
+    EXPECT_EQ(asked, (std::vector<std::string>{ "https://a/one.msi", "https://c/one", "https://a/one", "https://c/two" }));
+
+    Recipe without(hook("fs.download(\"https://a/one\", { sha256 = string.rep(\"0\", 64) })"));
+    auto refused = without.install();
+    ASSERT_FALSE(refused.success);
+    EXPECT_NE(refused.error.find("this host gives hooks no downloads"), std::string::npos) << refused.error;
+}
+
 // ---- spawn: the host's process layer ----
 TEST(ApiSpawnTest, TheHostPortRunsSystemAndOsCommands) {
     Recipe r(hook(R"LUA(

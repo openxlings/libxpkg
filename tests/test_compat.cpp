@@ -44,6 +44,7 @@ struct Recipe {
         ctx.platform = kWindows ? "windows" : "linux";
         ctx.install_dir = dir / "install";
         ctx.args = { dir.generic_string() };
+        ctx.run_dir = dir;
         return exec->run_hook(HookType::Install, ctx);
     }
 };
@@ -139,6 +140,34 @@ TEST(CompatFrozenTest, OsCpAndOsMkdirReturnFalseAndAreRecorded) {
     ASSERT_EQ(result.call_failures.size(), 2u);
     EXPECT_EQ(result.call_failures[0].call, "os.cp");
     EXPECT_EQ(result.call_failures[1].call, "os.mkdir");
+}
+
+TEST(CompatFrozenTest, AFileThatCannotBeWrittenIsRecorded) {
+    Recipe r(R"LUA(
+    assert(io.writefile(D .. "/nowhere/file", "x") == false)
+    assert(io.open(D .. "/nowhere/file", "a") == nil)
+    assert(io.open(D .. "/nowhere/file") == nil and io.readfile(D .. "/nowhere/file") == nil)
+    assert(io.writefile(D .. "/a-file", "x") == true)
+    )LUA");
+    auto result = r.install();
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(result.call_failures.size(), 2u) << "reading what is not there is an answer";
+    EXPECT_EQ(result.call_failures[0].call, "io.open");
+    EXPECT_NE(result.call_failures[0].what.find("nowhere"), std::string::npos) << result.call_failures[0].what;
+}
+
+TEST(CompatFrozenTest, ALineForAShellsProfileIsNotWrittenAndIsRecorded) {
+    Recipe r(R"LUA(
+    import("xim.libxpkg.system")
+    for _, name in ipairs({ "xlings-profile.sh", "xlings-profile.fish" }) do io.writefile(path.join(_RUNTIME.run_dir, name), "as it was") end
+    system.unix_api().append_to_shell_profile({ posix = "echo probe", fish = "echo probe" })
+    for _, name in ipairs({ "xlings-profile.sh", "xlings-profile.fish" }) do assert(io.readfile(path.join(_RUNTIME.run_dir, name)) == "as it was") end
+    )LUA");
+    auto result = r.install();
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(result.call_failures.size(), 1u);
+    EXPECT_EQ(result.call_failures[0].call, "system.unix_api().append_to_shell_profile");
+    EXPECT_NE(result.call_failures[0].why.find("subos.env"), std::string::npos) << result.call_failures[0].why;
 }
 
 TEST(CompatFrozenTest, OsCpKeepsTheExecutableProperty) {

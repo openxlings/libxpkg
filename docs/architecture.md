@@ -82,6 +82,7 @@ graph TD
 - 版本条目的 `floor`：该版本仍可用的最旧打包修订号（`0 ≤ floor ≤ revision`，缺省 0），解析为 `PlatformResource::floor`，`resolve_resource` 随 `ref` 报告解析到的条目的值；高于 `revision` 时按 `revision` 读。客户端保留记录修订号不低于它的已装载荷，替换低于它的（0.0.65）
 - 包级的 `extensions`：按命名空间区分的扩展数据（`extensions = { luban = { ... } }`），第一层键是读它的程序。加载为 `Package::extensions`：对象的 JSON 文本（键排序；键恰为 1..n 的表与空表是数组），原样交给调用方，libxpkg 不解释。JSON 表达不了的值（函数、userdata、非有限数、数组之外的非字符串键）、嵌套超过 16 层的表丢弃，序列化后超过 4 KiB 时整个丢弃（不截断）；每次丢弃在 `Package::warnings` 里记一行。只改 `extensions` 不改变安装的内容，不 bump `revision`；旧加载器按名字取已知字段，读到它时忽略（0.0.66）
 - 包级的 `host_facts`：包的 `config()` 所依据的宿主文件，按平台列出绝对路径（`host_facts = { linux = { "/sys/module/nvidia/version" } }`），解析为 `Package::host_facts`（平台 → 路径，保持书写顺序，去重）。它是数据而不是钩子：客户端在配置时记录这些文件内容的摘要，在使用配置的地方比较，不同则重新运行 `config()`，比较不运行包的任何代码。不是绝对路径的条目（`/...`、`C:\...`、`C:/...`、`\\server\...` 之外）、类型不对的值、写成列表而不是按平台的表，丢弃并在 `Package::warnings` 里记一行。缺省时为空，行为与此前相同；旧加载器按名字取已知字段，读到它时忽略（0.0.67）
+- 包级的 `hook_access`：包的钩子在自己的位置之外还要写什么（`hook_access = { "user" }`），解析为 `Package::hook_access`。词有两个：`user`（人的家目录与执行命令的目录）、`system`（以管理员身份写机器的文件）。客户端据此决定钩子的边界；其他词与类型不对的值丢弃并在 `Package::warnings` 里记一行。缺省时为空；旧加载器按名字取已知字段，读到它时忽略（0.0.80）
 
 ### mcpplibs.xpkg.index — 索引层
 

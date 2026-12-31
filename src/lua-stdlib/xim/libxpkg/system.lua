@@ -126,28 +126,16 @@ function M.run_in_script(content, admin)
     if not ok then error(err) end
 end
 
+-- Kept for the recipes of spec "1" and "2" that name it. The lines never
+-- reached a shell: they were added to a file of the invoking directory, and only
+-- where such a file existed. The call changes nothing and says so to the host.
 function M.unix_api()
     return {
         append_to_shell_profile = function(config)
             if not config then return end
-            if type(config) == "string" then
-                config = { posix = config, fish = config }
-            end
-            local profile_dir = _RUNTIME.run_dir or "/tmp"
-            local posix = path.join(profile_dir, "xlings-profile.sh")
-            local fish  = path.join(profile_dir, "xlings-profile.fish")
-            if config.posix and os.isfile(posix) then
-                local cur = io.readfile(posix) or ""
-                if not cur:find(config.posix, 1, true) then
-                    io.writefile(posix, cur .. "\n" .. config.posix)
-                end
-            end
-            if config.fish and os.isfile(fish) then
-                local cur = io.readfile(fish) or ""
-                if not cur:find(config.fish, 1, true) then
-                    io.writefile(fish, cur .. "\n" .. config.fish)
-                end
-            end
+            _LIBXPKG_CALL_FAILED("system.unix_api().append_to_shell_profile", "the profile of the shell",
+                "a package does not write into a shell's profile: "
+                .. "subos.env states a variable, xvm.add a command and its completion")
         end
     }
 end

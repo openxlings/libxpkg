@@ -322,3 +322,30 @@ end
 )LUA");
     EXPECT_EQ(find(check_recipe(with), "runner-dep"), nullptr);
 }
+
+// What starts an image is the host's to bring (spec §4.9): the openkal table needs no dependency on it, and one that
+// has it is told.
+TEST(CheckTest, AnOpenkalTableDependsOnNoLoaderOfImages) {
+    Index index;
+    const auto recipe = [](std::string_view deps) {
+        return std::format(R"LUA(package = {{
+    spec = "3", name = "probe", programs = {{ "probe" }},
+    xpm = {{
+        openkal = {{ {} ["1.0.0"] = {{ url = "https://ex/p.okb", sha256 = {{ x86_64 = "aa", aarch64 = "aa" }} }} }},
+        linux = {{ inherits = "openkal", deps = {{ "xim:okrun@>=0.10.0" }} }},
+    }},
+}}
+import("xim.libxpkg.xvm")
+function config()
+    xvm.add("probe", {{ file = "probe.okb", format = "ok", runner = "xim:okrun@>=0.10.0" }})
+    return true
+end
+)LUA", deps);
+    };
+    const auto without = check_recipe(index.recipe(recipe("")));
+    EXPECT_EQ(find(without, "runner-dep"), nullptr) << "the table older hosts read has it, the openkal one needs none";
+    EXPECT_EQ(find(without, "openkal-runner-dep"), nullptr);
+    const auto with = check_recipe(index.recipe(recipe(R"(deps = { "xim:okrun@>=0.10.0" },)")));
+    ASSERT_NE(find(with, "openkal-runner-dep"), nullptr);
+    EXPECT_EQ(find(with, "openkal-runner-dep")->severity, "warning");
+}

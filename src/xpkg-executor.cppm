@@ -66,7 +66,10 @@ struct ResolvedDep {
 };
 
 struct ExecutionContext {
+    // `platform` is the one the package is taken from (`pkginfo.platform()`); `system` the machine's own
+    // (`system.platform()`, 0.0.81), empty where a host has one platform and they are the same.
     std::string pkg_name, version, platform, arch;
+    std::string system;
     fs::path install_file, install_dir;
     fs::path run_dir, xpkg_dir, bin_dir;
     fs::path project_data_dir;  // project-local data root (empty when no project config)
@@ -550,6 +553,7 @@ void inject_context(lua_State* L, const mcpplibs::xpkg::ExecutionContext& ctx) {
     set_string_field(L, "version",          ctx.version);
     set_string_field(L, "platform",         ctx.platform);
     set_string_field(L, "arch",             ctx.arch);
+    set_string_field(L, "system",           ctx.system.empty() ? ctx.platform : ctx.system);
     set_string_field(L, "install_file",     ctx.install_file.string());
     set_string_field(L, "install_dir",      ctx.install_dir.string());
     set_string_field(L, "run_dir",          ctx.run_dir.string());

@@ -283,6 +283,25 @@ TEST(ApiPkginfoTest, PlatformAndArchAreTheInstallsInTheFormatsNames) {
     EXPECT_TRUE(result.success) << result.error;
 }
 
+// The platform a package is taken from, and the machine's own (0.0.81): an image is for openkal on every system.
+TEST(ApiPkginfoTest, ThePackagesPlatformAndTheMachinesAreTwoAnswers) {
+    Recipe r(hook(R"LUA(
+        assert(pkginfo.platform() == "openkal" and os.host() == "openkal", pkginfo.platform())
+        assert(system.platform() == "macosx", system.platform())
+    )LUA"));
+    auto exec = create_executor(r.file);
+    ASSERT_TRUE(exec) << exec.error();
+    auto ctx = r.context();
+    ctx.platform = "openkal";
+    ctx.system = "macosx";
+    auto result = exec->run_hook(HookType::Install, ctx);
+    EXPECT_TRUE(result.success) << result.error;
+    // A host with one platform states no second: the two are the same.
+    Recipe same(hook("assert(system.platform() == pkginfo.platform())"));
+    auto one = same.install();
+    EXPECT_TRUE(one.success) << one.error;
+}
+
 TEST(ApiPkginfoTest, PathIsAModuleAndTheCompatGlobalIsTheSameTable) {
     Recipe r(hook(R"LUA(
         local p = import("xim.libxpkg.path")

@@ -4,6 +4,7 @@ export module mcpplibs.xpkg.check;
 import mcpplibs.xpkg;
 import mcpplibs.xpkg.compat;
 import mcpplibs.xpkg.loader;
+import mcpplibs.xpkg.platform;
 import mcpplibs.xpkg.lua_stdlib;
 import mcpplibs.mwrap.lua;
 import std;
@@ -40,6 +41,7 @@ struct Finding {
 //   build-hook     warning  build() in a recipe of spec 3, which defines installed,
 //                           install, config and uninstall
 //   dropped        warning  a field the loader dropped (extensions, host_facts, hook_access, runs, presents)
+//   openkal-runner-dep  warning  the openkal table depends on what starts images, which the host brings where it is needed
 //   runner-dep     error    a program's `runner` names a package the platform's deps do not
 //                           (libxpkg 0.0.70): the install plan learns of it before config() runs
 //   deps-min-client error   an entry with `deps` of its own, or one whose deps (its platform's or
@@ -373,6 +375,8 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
         if (runner.empty()) continue;
         std::vector<std::string> missing;
         for (const auto& [platform, _] : pkg.xpm.entries) {
+            // What starts an image is the host's to bring: a system may start images itself (spec §4.9).
+            if (platform == platform::kOpenkal) continue;
             const auto it = pkg.xpm.runtime_deps.find(platform);
             const bool has = it != pkg.xpm.runtime_deps.end() &&
                 std::ranges::any_of(it->second, [&](const std::string& d) { return same_package(package_of(d), runner); });
@@ -387,6 +391,13 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
                                        ": add it there, so the install plan has it before config() runs",
                             .line = line_of(code, at) });
     }
+    if (const auto it = pkg.xpm.runtime_deps.find(std::string(platform::kOpenkal)); it != pkg.xpm.runtime_deps.end())
+        for (const auto& dep : it->second)
+            if (same_package(package_of(dep), "xim:okrun"))
+                out.push_back({ .code = "openkal-runner-dep", .severity = "warning",
+                                .message = "xpm.openkal depends on " + dep + ": the host brings what starts an image where the system does not; "
+                                           "state the version an image needs as its `runner`",
+                                .line = entry_line(text, platform::kOpenkal, dep) });
     // Dependencies (0.0.73): entry `deps`, table items and their `bind`, constraints without `@`.
     {
         const auto without_at = [](const std::string& dep) {

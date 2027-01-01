@@ -8,9 +8,11 @@ end
 function M.name()         return _RUNTIME and _RUNTIME.pkg_name or nil end
 function M.version()      return _RUNTIME and _RUNTIME.version or nil end
 
--- The platform and the architecture of this install: the host machine of the
--- home (design 2026-11-27 §5.1), as xlings resolved it -- a fact of the
--- install, not a probe of the machine the hook happens to run on. The
+-- The platform and the architecture of this install: the table the package is
+-- taken from (`openkal` for an image, whatever the system: system.platform()
+-- is the machine's) and the host machine of the home (design 2026-11-27
+-- §5.1), as xlings resolved it -- facts of the install, not a probe of the
+-- machine the hook happens to run on. The
 -- architecture is the canonical name of the format's table (x86_64, aarch64,
 -- ...). Outside a hook there is no install to answer for: an error.
 function M.platform()

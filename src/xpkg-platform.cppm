@@ -4,7 +4,7 @@ export module mcpplibs.xpkg.platform;
 import mcpplibs.xpkg;
 import std;
 
-// Platforms (xpkg spec §4.9): what a package is made for. `linux`, `macosx`, `windows` and `openkal` are equals: an ok
+// Platforms (xpkg spec §4.10): what a package is made for. `linux`, `macosx`, `windows` and `openkal` are equals: an ok
 // image is no system's program, and a machine may start programs of several of them. Which one a package is taken from
 // is an order that an environment states; which of them start here is found out. Both meet in `effective_order`.
 export namespace mcpplibs::xpkg::platform {

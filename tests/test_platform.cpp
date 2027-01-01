@@ -1,4 +1,4 @@
-// Platforms (xpkg spec §4.9): the order an environment states, what of it starts here, and which table a package is
+// Platforms (xpkg spec §4.10): the order an environment states, what of it starts here, and which table a package is
 // taken from.
 #include <gtest/gtest.h>
 

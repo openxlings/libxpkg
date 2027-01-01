@@ -374,12 +374,15 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
         const auto runner = package_of(std::string_view(text).substr(k + 1, close - k - 1));
         if (runner.empty()) continue;
         std::vector<std::string> missing;
-        for (const auto& [platform, _] : pkg.xpm.entries) {
-            // What starts an image is the host's to bring: a system may start images itself (spec §4.9).
-            if (platform == platform::kOpenkal) continue;
+        const auto names = [&](const std::string& dep) { return same_package(package_of(dep), runner); };
+        for (const auto& [platform, versions] : pkg.xpm.entries) {
             const auto it = pkg.xpm.runtime_deps.find(platform);
-            const bool has = it != pkg.xpm.runtime_deps.end() &&
-                std::ranges::any_of(it->second, [&](const std::string& d) { return same_package(package_of(d), runner); });
+            const auto by = pkg.xpm.runner_deps.find(platform);
+            // `deps.runner` (spec §4.8), of the platform or of each of its versions, or a runtime dependency; for images
+            // the first alone, as a system may start them itself (§4.10).
+            const bool stated = (by != pkg.xpm.runner_deps.end() && names(by->second)) ||
+                std::ranges::all_of(versions, [&](const auto& one) { return !one.second.ref.empty() || names(one.second.runner_dep); });
+            const bool has = stated || (platform != platform::kOpenkal && it != pkg.xpm.runtime_deps.end() && std::ranges::any_of(it->second, names));
             if (!has) missing.push_back(platform);
         }
         std::ranges::sort(missing);
@@ -388,15 +391,15 @@ std::vector<Finding> check_recipe(const fs::path& recipe) {
         if (!missing.empty())
             out.push_back({ .code = "runner-dep", .severity = "error",
                             .message = "runner " + runner + " is not in the deps of " + platforms +
-                                       ": add it there, so the install plan has it before config() runs",
+                                       ": state it there (deps = { runner = \"" + runner + "\" }), so the install plan has it before config() runs",
                             .line = line_of(code, at) });
     }
     if (const auto it = pkg.xpm.runtime_deps.find(std::string(platform::kOpenkal)); it != pkg.xpm.runtime_deps.end())
         for (const auto& dep : it->second)
             if (same_package(package_of(dep), "xim:okrun"))
                 out.push_back({ .code = "openkal-runner-dep", .severity = "warning",
-                                .message = "xpm.openkal depends on " + dep + ": the host brings what starts an image where the system does not; "
-                                           "state the version an image needs as its `runner`",
+                                .message = "xpm.openkal depends on " + dep + " everywhere, also where the system starts images itself: "
+                                           "state it as deps = { runner = \"" + dep + "\" }",
                                 .line = entry_line(text, platform::kOpenkal, dep) });
     // Dependencies (0.0.73): entry `deps`, table items and their `bind`, constraints without `@`.
     {

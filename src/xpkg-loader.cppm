@@ -630,6 +630,7 @@ PackageStatus parse_status(const std::string& s) {
 //   deps = { "a", "b" }                            both lists (the legacy form)
 //   deps = { runtime = {...}, build = {...} }      split; a list not written is not stated
 //   deps = { "a", build = {...} }                  split, the array part runtime
+//   deps = { runner = "<name>[@<constraint>]" }    beside any of these, or alone: what starts the programs (0.0.81)
 // An item is a string, or a table `{ "<name>[@<constraint>]", bind = "bound" | "follow" }`.
 struct DepsRead {
     bool runtime_stated = false;
@@ -637,10 +638,12 @@ struct DepsRead {
     std::vector<std::string> runtime;
     std::vector<std::string> build;
     DepBinds binds;
+    std::string runner;
 };
 
 DepsRead read_deps(lua_State* L, int deps_idx) {
     DepsRead out;
+    out.runner = get_str(L, deps_idx, "runner");
     // The items of the list at `idx`; table items add their word to `binds`.
     const auto items = [&](int idx, std::unordered_map<std::string, std::string>& binds) {
         std::vector<std::string> list;
@@ -675,6 +678,7 @@ DepsRead read_deps(lua_State* L, int deps_idx) {
     auto build = items(lua_gettop(L), out.binds.build);
     lua_pop(L, 1);
     if (!has_runtime && !has_build) {
+        if (len == 0 && !out.runner.empty()) return out;   // the runner alone: the lists are not stated
         // Array only: the legacy fan-out, every item in both.
         auto both = items(deps_idx, out.binds.runtime);
         out.runtime = both;
@@ -719,6 +723,7 @@ void resolve_inheritance(PlatformMatrix& xpm) {
             inherit(xpm.deps);
             inherit(xpm.runtime_deps);
             inherit(xpm.build_deps);
+            inherit(xpm.runner_deps);
             inherit(xpm.dep_binds);
             inherit(xpm.exports);
             inherit(xpm.platform_sources);
@@ -792,6 +797,7 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
             lua_getfield(L, plat_idx, "deps");
             if (lua_type(L, -1) == LUA_TTABLE) {
                 auto read = read_deps(L, lua_gettop(L));
+                if (!read.runner.empty()) xpm.runner_deps[platform] = read.runner;
                 xpm.runtime_deps[platform] = read.runtime;
                 xpm.build_deps[platform]   = read.build;
                 std::vector<std::string> uni = read.runtime;
@@ -932,6 +938,7 @@ PlatformMatrix parse_xpm(lua_State* L, int pkg_idx, std::vector<std::string>& wa
                             res.runtime_deps = std::move(read.runtime);
                             res.build_deps = std::move(read.build);
                             res.dep_binds = std::move(read.binds);
+                            res.runner_dep = std::move(read.runner);
                         }
                         lua_pop(L, 1);
                         res.strip = get_strip(L, res_idx);

@@ -164,3 +164,25 @@ TEST(DepsCheckTest, AnAliasHasNoDepsAndAConstraintWantsItsAt) {
     EXPECT_EQ(std::ranges::count_if(f, [](const Finding& x) { return x.code == "constraint-without-at"; }), 1)
         << "the written-with-@ constraints are not flagged";
 }
+
+// What starts a package's programs (0.0.81): a word of its own beside the lists, which says nothing of them.
+TEST(DepsTest, TheRunnerIsBesideTheListsAndStatesNone) {
+    Dir dir;
+    const auto pkg = dir.load(R"LUA(
+        openkal = {
+            deps = { runner = "xim:okrun@>=0.10.0" },
+            ["2.0.0"] = { url = "https://ex/2.okb", sha256 = { x86_64 = "aa" }, deps = { "ca", runner = "xim:okrun@>=0.11.0" } },
+            ["1.0.0"] = { url = "https://ex/1.okb", sha256 = { x86_64 = "aa" } },
+        },
+        linux = { inherits = "openkal", deps = { "xim:okrun@>=0.10.0" } },
+        windows = { inherits = "openkal" },
+)LUA");
+    const auto of = [&](std::string_view platform, std::string_view version) { return resolve_deps(pkg.xpm, platform, version); };
+    EXPECT_EQ(of("openkal", "1.0.0").runner, "xim:okrun@>=0.10.0");
+    EXPECT_TRUE(of("openkal", "1.0.0").runtime.empty());
+    EXPECT_EQ(of("openkal", "2.0.0").runner, "xim:okrun@>=0.11.0") << "a version's own";
+    EXPECT_EQ(of("openkal", "2.0.0").runtime, (std::vector<std::string>{"ca"}));
+    EXPECT_EQ(of("linux", "1.0.0").runtime, (std::vector<std::string>{"xim:okrun@>=0.10.0"})) << "the table older hosts read";
+    EXPECT_EQ(of("linux", "1.0.0").runner, "xim:okrun@>=0.10.0") << "inherited, as the versions are";
+    EXPECT_TRUE(of("windows", "1.0.0").runtime.empty());
+}

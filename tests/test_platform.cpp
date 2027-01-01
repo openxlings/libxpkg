@@ -44,15 +44,15 @@ TEST(PlatformTest, NothingStatedIsTheMachinesOwnThenImages) {
 TEST(PlatformTest, OneDeclarationOnEachKindOfSystem) {
     const Names luban {"openkal", "host"};
     EXPECT_EQ(pf::effective_order(luban, "macosx", any), (Names{"openkal", "macosx"}));
-    // A system that starts images alone: it has no platform of its own, and needs no declaration.
+    // A system that starts images alone: openkal is its own platform, and it needs no declaration.
     const auto images = [](std::string_view p) { return p == pf::kOpenkal; };
-    EXPECT_EQ(pf::effective_order(luban, "", images), (Names{"openkal"}));
-    EXPECT_EQ(pf::effective_order({}, "", images), (Names{"openkal"}));
+    EXPECT_EQ(pf::effective_order(luban, "openkal", images), (Names{"openkal"}));
+    EXPECT_EQ(pf::effective_order({}, "openkal", images), (Names{"openkal"}));
     // A platform named outright is left out where nothing starts its programs, and each is there once.
     EXPECT_EQ(pf::effective_order(Names{"linux", "openkal", "host", "windows"}, "linux",
                                   [](std::string_view p) { return p != "windows"; }), (Names{"linux", "openkal"}));
     // No loader of images either: nothing is left, and the caller says so before it fetches anything.
-    EXPECT_TRUE(pf::effective_order({}, "", [](std::string_view) { return false; }).empty());
+    EXPECT_TRUE(pf::effective_order({}, "linux", [](std::string_view) { return false; }).empty());
 }
 
 TEST(PlatformTest, TheProgramsOfAPlatformAreOfOneFormat) {

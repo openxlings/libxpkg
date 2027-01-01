@@ -12,7 +12,7 @@ export namespace mcpplibs::xpkg::platform {
 inline constexpr std::string_view kOpenkal = "openkal";
 
 // A word of a declaration and of a command: the platform of the machine's own system. Records, locks and answers say
-// that platform's name. A machine that starts images alone has none, and the word stands for nothing there.
+// that platform's name. Where the system starts images alone it is `openkal`.
 inline constexpr std::string_view kHost = "host";
 
 // The names a recipe's `xpm` and a declaration may use, `host` aside.
@@ -26,7 +26,7 @@ std::string format_of(std::string_view platform, std::string_view arch);
 std::vector<std::string> default_order();
 
 // The platforms a package may be taken from here, the first one first: `declared` (none: the default), `host` being
-// `own` (empty where the machine has none), each once, without those `reachable` denies: no way leads from their
+// `own`, each once, without those `reachable` denies: no way leads from their
 // format to a program this system starts.
 std::vector<std::string> effective_order(std::span<const std::string> declared, std::string_view own,
                                          const std::function<bool(std::string_view platform)>& reachable);

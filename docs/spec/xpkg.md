@@ -502,8 +502,8 @@ xpm = {
 - **The order.** An environment states the platforms packages are taken from,
   in order; none stated is the machine's own platform, then `openkal`. The word
   `host` in a declaration is the machine's own platform; a record, a lock and
-  an answer say that platform's name. A machine that starts images alone has no
-  platform of its own.
+  an answer say that platform's name. Where the system starts images alone, the
+  machine's own platform is `openkal`.
 - **What starts here.** A platform whose programs nothing starts here (§3.7) is
   left out of the order. What is left is the *effective order*.
 - **The choice.** A request is answered by the first platform of the effective

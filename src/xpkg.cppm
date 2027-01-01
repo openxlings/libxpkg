@@ -135,6 +135,8 @@ struct PlatformResource {
     std::vector<std::string> runtime_deps;
     std::vector<std::string> build_deps;
     DepBinds dep_binds;
+    // `deps.runner` on the entry (libxpkg 0.0.81): see PlatformMatrix::runner_deps.
+    std::string runner_dep;
     // `deps` is on the entry, in any shape (the checker asks of an alias).
     bool deps_written = false;
 };
@@ -205,6 +207,9 @@ struct PlatformMatrix {
     // the active workspace, so the user's tool versions stay untouched.
     // Install hooks access them via injected env vars / pkginfo API.
     std::unordered_map<std::string, std::vector<std::string>> build_deps;
+    // platform -> what starts its programs (`deps = { runner = "xim:okrun@>=0.10.0" }`, libxpkg 0.0.81): a runtime
+    // dependency where the system does not start their format itself, and none where it does (spec §4.10).
+    std::unordered_map<std::string, std::string> runner_deps;
     // platform -> how its deps written as tables are bound (libxpkg 0.0.73).
     std::unordered_map<std::string, DepBinds> dep_binds;
     // platform -> what this package exposes (loader, libdirs, abi, ...)

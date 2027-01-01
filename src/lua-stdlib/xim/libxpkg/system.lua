@@ -100,6 +100,14 @@ function M.admin_step(argv, why)
     table.insert(_INSTALL_REQUESTS, {op = "admin", target = table.concat(words, "\31")})
 end
 
+-- The platform of the machine's own system: linux, macosx, windows; openkal where the system starts images alone. What
+-- the package was made for is pkginfo.platform(): an image is for openkal on every one of them.
+function M.platform()
+    local p = _RUNTIME and _RUNTIME.system
+    if not p or p == "" then error("system.platform: there is no install here (called outside a hook)", 2) end
+    return p
+end
+
 function M.rundir()           return _RUNTIME and _RUNTIME.run_dir or nil end
 function M.xpkgdir()          return _RUNTIME and _RUNTIME.xpkg_dir or nil end
 function M.bindir()           return _RUNTIME and _RUNTIME.bin_dir or nil end

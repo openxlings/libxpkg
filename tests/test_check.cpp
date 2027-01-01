@@ -322,3 +322,34 @@ end
 )LUA");
     EXPECT_EQ(find(check_recipe(with), "runner-dep"), nullptr);
 }
+
+// What starts an image is a dependency only where the system does not (spec §4.8, §4.10): the openkal table states it as
+// its runner, and is told where it does not, and where it depends on it everywhere.
+TEST(CheckTest, AnOpenkalTableStatesItsLoaderAsARunner) {
+    Index index;
+    const auto recipe = [](std::string_view deps) {
+        return std::format(R"LUA(package = {{
+    spec = "3", name = "probe", programs = {{ "probe" }},
+    xpm = {{
+        openkal = {{ {} ["1.0.0"] = {{ url = "https://ex/p.okb", sha256 = {{ x86_64 = "aa", aarch64 = "aa" }} }} }},
+        linux = {{ inherits = "openkal", deps = {{ "xim:okrun@>=0.10.0" }} }},
+    }},
+}}
+import("xim.libxpkg.xvm")
+function config()
+    xvm.add("probe", {{ file = "probe.okb", format = "ok", runner = "xim:okrun@>=0.10.0" }})
+    return true
+end
+)LUA", deps);
+    };
+    const auto stated = check_recipe(index.recipe(recipe(R"(deps = { runner = "xim:okrun@>=0.10.0" },)")));
+    EXPECT_EQ(find(stated, "runner-dep"), nullptr);
+    EXPECT_EQ(find(stated, "openkal-runner-dep"), nullptr);
+    const auto unstated = check_recipe(index.recipe(recipe("")));
+    ASSERT_NE(find(unstated, "runner-dep"), nullptr);
+    EXPECT_NE(find(unstated, "runner-dep")->message.find("openkal"), std::string::npos);
+    EXPECT_EQ(find(unstated, "runner-dep")->message.find("linux"), std::string::npos) << "the table older hosts read depends on it";
+    const auto with = check_recipe(index.recipe(recipe(R"(deps = { "xim:okrun@>=0.10.0" },)")));
+    ASSERT_NE(find(with, "openkal-runner-dep"), nullptr);
+    EXPECT_EQ(find(with, "openkal-runner-dep")->severity, "warning");
+}

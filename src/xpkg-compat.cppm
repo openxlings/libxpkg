@@ -75,6 +75,7 @@ struct ResolvedDeps {
     std::vector<std::string> runtime;
     std::vector<std::string> build;
     std::unordered_map<std::string, std::string> binds;
+    std::string runner;        // what starts its programs; empty: nothing stated (0.0.81)
     bool from_entry = false;   // the entry stated at least one field
 };
 
@@ -273,6 +274,7 @@ ResolvedDeps resolve_deps(const PlatformMatrix& matrix, std::string_view platfor
     const std::string key(platform);
     if (const auto it = matrix.runtime_deps.find(key); it != matrix.runtime_deps.end()) out.runtime = it->second;
     if (const auto it = matrix.build_deps.find(key); it != matrix.build_deps.end()) out.build = it->second;
+    if (const auto it = matrix.runner_deps.find(key); it != matrix.runner_deps.end()) out.runner = it->second;
     DepBinds binds;
     if (const auto it = matrix.dep_binds.find(key); it != matrix.dep_binds.end()) binds = it->second;
     if (const auto* entry = find_entry(matrix, platform, version)) {
@@ -284,6 +286,10 @@ ResolvedDeps resolve_deps(const PlatformMatrix& matrix, std::string_view platfor
         if (entry->build_deps_stated) {
             out.build = entry->build_deps;
             binds.build = entry->dep_binds.build;
+            out.from_entry = true;
+        }
+        if (!entry->runner_dep.empty()) {
+            out.runner = entry->runner_dep;
             out.from_entry = true;
         }
     }
